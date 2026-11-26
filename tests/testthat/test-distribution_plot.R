@@ -78,11 +78,22 @@ test_that("distribution_plot honours legend_position values", {
 test_that("distribution_plot rejects group vectors of wrong length", {
   seqs <- matrix(sample(c("A", "B"), 20, replace = TRUE), 10, 2)
   pdf(NULL); on.exit(dev.off(), add = TRUE)
-  expect_error(distribution_plot(seqs, group = c(1, 2, 3)), "length")
+  expect_error(distribution_plot(seqs, group = c(1, 2, 3)),
+               class = "nestimate_bad_input")
 })
 
 test_that("distribution_plot rejects all-NA input", {
   pdf(NULL); on.exit(dev.off(), add = TRUE)
   expect_error(distribution_plot(matrix(NA_character_, 4, 3)),
                "no non-NA values")
+})
+
+test_that("a count axis reaches the tallest stack", {
+  counts <- matrix(c(52, 50, 34, 2,
+                     46, 60, 25, 7), nrow = 4,
+                   dimnames = list(c("A", "B", "C", NA), NULL))
+  shorter <- counts / 2
+  # Hand: both columns of `counts` total 138; the largest cell is only 60.
+  expect_equal(.distribution_y_max(list(counts, shorter), "count"), 138)
+  expect_equal(.distribution_y_max(list(counts), "proportion"), 1)
 })

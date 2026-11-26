@@ -55,9 +55,10 @@
 # ------------------------------------------------------------------------------
 
 .freq_df_netobject <- function(x) {
+  .refuse_onehot_network(x, "state_distribution()")
   if (is.null(x$data)) {
-    stop("netobject has no `$data` to compute frequencies from.",
-         call. = FALSE)
+    stop(errorCondition("netobject has no `$data` to compute frequencies from.",
+                        class = "nestimate_bad_input", call = NULL))
   }
 
   # If $node_groups present, group states by node_groups$group; otherwise
@@ -90,7 +91,8 @@
 
 .freq_df_mcml <- function(x, include_macro = FALSE) {
   if (is.null(x$clusters)) {
-    stop("mcml object has no `$clusters` field.", call. = FALSE)
+    stop(errorCondition("mcml object has no `$clusters` field.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   cluster_names <- names(x$clusters)
   parts <- lapply(cluster_names, function(cn) {
@@ -99,8 +101,9 @@
   })
   parts <- Filter(Negate(is.null), parts)
   if (length(parts) == 0L) {
-    stop("mcml clusters have no `$data` to compute frequencies from.",
-         call. = FALSE)
+    stop(errorCondition(
+      "mcml clusters have no `$data` to compute frequencies from.",
+      class = "nestimate_bad_input", call = NULL))
   }
   out <- do.call(rbind, parts)
 
@@ -127,6 +130,7 @@
 
 
 .freq_df_netobject_group <- function(x) {
+  .refuse_onehot_network(x, "state_distribution()")
   group_names <- names(x)
   if (is.null(group_names)) group_names <- paste0("Group ", seq_along(x))
   parts <- lapply(seq_along(x), function(i) {
@@ -134,8 +138,8 @@
   })
   parts <- Filter(Negate(is.null), parts)
   if (length(parts) == 0L) {
-    stop("netobject_group has no `$data` in any constituent.",
-         call. = FALSE)
+    stop(errorCondition("netobject_group has no `$data` in any constituent.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   do.call(rbind, parts)
 }
@@ -155,65 +159,32 @@
 
 
 # ------------------------------------------------------------------------------
-# Mosaic primitive (exported)
+# Mosaic of a tidy data frame (internal; reached through mosaic_plot())
 # ------------------------------------------------------------------------------
 
-#' Draw a Marimekko / Mosaic Plot from a Tidy Data Frame
-#'
-#' Low-level rectangle-coordinate builder for marimekko (mosaic) plots.
-#' Column widths are proportional to the per-column total of \code{weight};
-#' within each column, segments stack to height 1 with sub-heights
-#' proportional to each row's share of that column's total.
-#'
-#' Used internally by \code{\link{plot_state_frequencies}}; exposed so that
-#' other plot methods (e.g. permutation-residual visualisations) can reuse
-#' the same geometry by supplying a different fill column.
-#'
-#' @param data A data.frame in long form. Must contain the columns named
-#'   in \code{x}, \code{y}, and \code{weight}.
-#' @param x Column name for the X (column) variable.
-#' @param y Column name for the Y (segment) variable.
-#' @param weight Column name for the cell weight (e.g. count).
-#' @param fill Either \code{"y"} (color by Y category, e.g. state -- default)
-#'   or the name of another column to map to fill (e.g. a residual column
-#'   for diverging color).
-#' @param colors Optional fill colors. Either an unnamed vector applied in
-#'   level order (when \code{fill = "y"}, length must be at least the number
-#'   of distinct y levels), or a named lookup (\code{c(plan = "#0072B2")})
-#'   overriding only the levels you name. Defaults to recycled Okabe-Ito.
-#' @param show_labels If \code{TRUE}, draw within-segment percentage labels.
-#' @param label_size Numeric size for segment labels.
-#' @param x_label,y_label Optional axis labels.
-#'
-#' @return A \code{ggplot} object.
-#' @import ggplot2
-#' @export
-#' @examples
-#' df <- data.frame(
-#'   group = rep(c("A", "B", "C"), each = 3),
-#'   state = rep(c("s1", "s2", "s3"), 3),
-#'   count = c(10, 5, 2,  7, 8, 3,  4, 6, 12)
-#' )
-#' plot_mosaic(df, x = "group", y = "state", weight = "count")
-plot_mosaic <- function(data,
-                        x,
-                        y,
-                        weight,
-                        fill        = "y",
-                        colors      = NULL,
-                        show_labels = TRUE,
-                        label_size  = 3.5,
-                        x_label     = NULL,
-                        y_label     = NULL) {
-  stopifnot(is.data.frame(data),
+# Marimekko geometry: column widths proportional to the per-column total of
+# `weight`; within each column, segments stack to height 1 in proportion to
+# each row's share of that column's total. Called by mosaic_plot.data.frame().
+.mosaic_df_plot <- function(data,
+                            x,
+                            y,
+                            weight,
+                            fill        = "y",
+                            colors      = NULL,
+                            show_labels = TRUE,
+                            label_size  = 3.5,
+                            x_label     = NULL,
+                            y_label     = NULL) {
+  .assert(is.data.frame(data),
             is.character(x), length(x) == 1L,
             is.character(y), length(y) == 1L,
             is.character(weight), length(weight) == 1L)
   needed <- c(x, y, weight)
   missing_cols <- setdiff(needed, names(data))
   if (length(missing_cols) > 0L) {
-    stop("plot_mosaic: missing columns: ",
-         paste(missing_cols, collapse = ", "), call. = FALSE)
+    stop(errorCondition(paste0("mosaic_plot: missing columns: ",
+         paste(missing_cols, collapse = ", ")),
+         class = "nestimate_bad_input", call = NULL))
   }
 
   # Build cross-tab. Column = x, row = y. Order respects existing factor
@@ -229,7 +200,8 @@ plot_mosaic <- function(data,
   col_totals <- rowSums(tab)
   total      <- sum(col_totals)
   if (total <= 0) {
-    stop("plot_mosaic: total weight is zero -- nothing to draw.", call. = FALSE)
+    stop(errorCondition("mosaic_plot: total weight is zero -- nothing to draw.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   widths_cum <- c(0, cumsum(col_totals)) / total
 
@@ -252,6 +224,15 @@ plot_mosaic <- function(data,
     )
   }))
   rects <- rects[rects$ymax > rects$ymin, , drop = FALSE]
+
+  # A `fill` that names no column would only fail when ggplot builds the plot.
+  if (!identical(fill, "y") &&
+      !(is.character(fill) && length(fill) == 1L && fill %in% names(data))) {
+    stop(errorCondition(paste0(
+      "mosaic_plot: `fill` must be \"y\" or the name of one column of the ",
+      "data; got ", paste(format(fill), collapse = ", "), "."),
+      class = "nestimate_bad_input", call = NULL))
+  }
 
   # Attach extra fill column if requested
   if (!identical(fill, "y") && fill %in% names(data)) {
@@ -328,97 +309,274 @@ plot_mosaic <- function(data,
 # (.geom_fit_label moved to R/plot-utils.R alongside other shared helpers)
 # ------------------------------------------------------------------------------
 
-#' Mosaic Plot of a Network's Transition or Co-occurrence Counts
+#' Draw a mosaic plot of transition or co-occurrence counts
 #'
-#' Draws a Hartigan-Friendly mosaic (marimekko geometry, chi-square
-#' standardized-residual fill) for an integer-weighted network. Equivalent in
-#' algorithm and appearance to \code{tna::plot_mosaic()}; named differently to
-#' avoid an export clash when both packages are attached.
+#' @description
+#' `mosaic_plot()` draws a mosaic display of a contingency table and fills
+#' each tile with its standardised residual under independence: blue tiles
+#' hold more cases than independence predicts, red tiles fewer. It reads the
+#' transition or co-occurrence counts of a `netobject` or `htna` network, the
+#' state counts of each group of a `netobject_group`, the cluster-level or
+#' per-cluster counts of an `mcml`, or a `table` or count `matrix` given
+#' directly. A data frame in long form is drawn as a plain marimekko of
+#' shares instead, coloured by the stacked variable (or the `fill`
+#' column), without residuals.
 #'
-#' Column widths are proportional to row marginals of the weight matrix
-#' (incoming totals when the matrix is transposed, as for transitions). Within
-#' each column, segment heights are proportional to that row's conditional
-#' distribution. Cell fill is the standardized residual under the independence
-#' null -- a permutation z-score by default, or the closed-form
-#' \code{stats::chisq.test()} residual with \code{residuals = "asymptotic"}
-#' (see \code{residuals}) -- on a diverging palette whose limits auto-fit the
-#' observed residuals unless \code{range} is supplied.
-#' Mosaics need integer counts: when \code{$weights} is already integer
-#' (\code{method = "frequency"} / \code{"co_occurrence"}) it is used directly;
-#' for a single \code{netobject} / \code{htna} otherwise (relative, glasso,
-#' cor, ...) order-1 transition counts are recounted from the raw \code{$data}
-#' sequences. The function errors only when neither integer weights nor
-#' \code{$data} are available.
+#' In a network's mosaic each column is a target state, its width
+#' proportional to the transitions into it, and its segments are the source
+#' states, stacked in proportion to their share of those transitions. For a
+#' `netobject_group` the columns are the groups and the segments the states,
+#' counted from each group's sequences, so the mosaic shows how the state
+#' mix differs between groups. For a `table` or `matrix`, its rows are the
+#' columns of the mosaic and its columns the stacked segments. An `htna`
+#' network has its states ordered by actor, with each state's label set in
+#' bold in its actor's colour.
 #'
-#' @param x One of the four data-bearing Nestimate classes:
-#'   \code{netobject} (single mosaic of \code{$weights}),
-#'   \code{netobject_group} (one panel per group),
-#'   \code{mcml} (between-cluster mosaic by default; per-cluster panels with
-#'   \code{level = "within"}), or
-#'   \code{htna} (single mosaic of \code{$weights}; htna inherits netobject
-#'   so the geometry matches). Also accepts a contingency \code{table} or
-#'   plain numeric \code{matrix} for ad-hoc plotting.
-#' @param level For \code{mcml} only. \code{"macro"} (default) draws a
-#'   single mosaic of \code{x$macro$weights} (the cluster-by-cluster
-#'   aggregate); \code{"clusters"} draws one mosaic per cluster from
-#'   \code{x$clusters[[k]]$weights}, faceted into one combined ggplot.
-#' @param xlab,ylab Axis labels. \code{NULL} (default) draws no axis title
-#'   on the four data-bearing methods; the \code{table} / \code{matrix}
-#'   methods default to \code{"Row"} and \code{"Column"}. Pass any string to
-#'   set one.
-#' @param range Numeric of length 2 giving the lower and upper colour-scale
-#'   limits for the standardized residual. \code{NULL} (default) auto-fits
-#'   the limits to the symmetric range \code{c(-M, M)} where
-#'   \code{M = max(|stdres|)} floored at 1, so no signal is squished and the
-#'   legend stays readable on a near-independent table. Pass an explicit
-#'   range (e.g. \code{c(-4, 4)} for tna-style display, \code{c(-6, 6)} for
-#'   moderate clipping) to clamp the colour scale.
-#' @param top_angle,left_angle Rotation in degrees for the top (x) and left
-#'   (y) tick labels. \code{NULL} (default) uses the auto rule
-#'   \code{90 if n_levels > 3 else 0} on each axis. Pass any numeric to
-#'   override (e.g. \code{top_angle = 45, left_angle = 0}).
-#' @param residuals One of \code{"permutation"} (default) or
-#'   \code{"asymptotic"}. \code{"permutation"} computes empirical-null
-#'   z-scores by shuffling one variable's labels against the other for
-#'   \code{n_perm} draws and reporting
-#'   \code{(O - mean_perm) / sd_perm} per cell. Robust on sparse tables.
-#'   \code{"asymptotic"} returns \code{stats::chisq.test()$stdres} (the
-#'   closed-form \code{(O - E) / sqrt(E*(1 - p_row)*(1 - p_col))} that vcd
-#'   and tna use).
-#' @param n_perm Number of permutations when \code{residuals = "permutation"}.
-#'   Default 500; use \code{>= 1000} for stable tail estimates.
-#' @param seed Optional integer seed for the permutation RNG. Use for
-#'   reproducible plots; ignored when \code{residuals = "asymptotic"}.
-#' @param ncol Number of columns in the multi-panel layout. Default 2.
-#'   Effective only for \code{mcml} with \code{level = "clusters"}, the one
-#'   multi-panel case; \code{netobject_group} is drawn as a single
-#'   (group x state) mosaic, so \code{ncol} is accepted but has no effect
-#'   there.
-#' @param values Logical. When \code{TRUE}, overlay each cell's standardized
-#'   residual as a numeric label (one decimal). Text colour switches to
-#'   white on saturated cells (|stdres| > 1.5) and dark grey otherwise.
-#'   Default \code{FALSE} -- the colour bar legend already conveys the
-#'   sign and magnitude.
-#' @param style Character. \code{"classic"} (default) draws the
-#'   black-bordered \code{theme_minimal} mosaic with axis labels;
-#'   \code{"flat"} draws the flat \code{theme_void} mosaic with white
-#'   gutters, a soft background and a colour-bar legend. With
-#'   \code{style = "flat"}, \code{values = TRUE} prints the standardized
-#'   residual inside each tile, and extra flat styling arguments
-#'   (\code{tile_label}, \code{col_label_side}, \code{row_label_side},
-#'   \code{legend_position}, \code{legend_size}, \code{label_size}, ...;
-#'   see \code{\link{mosaic_analysis}}) may be passed via \code{...}.
-#'   Not supported for multi-panel \code{mcml} (level = "clusters"),
-#'   which falls back to the classic faceted style.
-#' @param ... Flat styling overrides forwarded to the flat renderer when
-#'   \code{style = "flat"} (otherwise ignored).
+#' The residuals describe where the counts depart from independence; they
+#' are not tests of single cells. The default residuals treat every
+#' transition or state as an independent draw, but those of one sequence
+#' (or one student, or one team) are not. With `nested = TRUE` the
+#' residuals allow for that nesting; `report = TRUE` adds the overall test
+#' as the subtitle and prints it; see *Nested data*. To test edges or group
+#' differences, use [permutation()]; for a chi-square or Fisher test with
+#' Cram\enc{é}{e}r's V on two variables of a data frame, use
+#' [mosaic_analysis()].
 #'
-#' @return A \code{ggplot} object: one \code{geom_rect} layer with one
-#'   rectangle per contingency-table cell, filled by the standardized
-#'   residual. \code{mcml} with \code{level = "clusters"} returns a single
-#'   \code{facet_wrap}-ed \code{ggplot} (one panel per cluster, shared fill
-#'   scale); every other input returns a single-panel \code{ggplot}.
-#' @seealso \code{\link{plot_mosaic}} for the lower-level data.frame primitive.
+#' @section Nested data:
+#' A network's counts are summed over sequences. With `nested = TRUE`
+#' the counts are taken sequence by sequence (as the network counted them),
+#' summed within the actors named by `actor` (each sequence on its own
+#' by default), and `nested_method` reads the table of each actor.
+#' With `report = TRUE` the subtitle names the test, its statistic, degrees
+#' of freedom and p-value, the number of actors, and the design effect or
+#' intracluster correlation where the method gives one. For a network,
+#' the source state is treated as the predictor and the target as the
+#' response; for a `netobject_group`, the group is the predictor and the
+#' state the response. The `nested_method` choices:
+#' \describe{
+#'   \item{`"rao_scott"` (default)}{Rao-Scott second-order corrected
+#'     chi-square, an F statistic on fractional degrees of freedom (as
+#'     `survey::svychisq()`); any cluster sizes. Residual: the standardised
+#'     residual divided by the square root of the cell's design effect. With
+#'     one observation per actor it equals the default asymptotic residual,
+#'     so it corrects only as much as the data are clustered.}
+#'   \item{`"donner_klar"`}{Pearson's chi-square divided by the
+#'     cluster-size inflation factor `1 + (m - 1) * rho`. Needs one variable
+#'     that is constant within every cluster, as the group of a
+#'     `netobject_group`; a single network raises an error.}
+#'   \item{`"cmh"`}{Generalised Cochran-Mantel-Haenszel test with each
+#'     cluster as a stratum; both variables must vary within clusters, so a
+#'     `netobject_group` raises an error.}
+#'   \item{`"gee"`}{Wald chi-square of a marginal model (identity link,
+#'     independence working correlation) with the cluster-robust
+#'     covariance; refused when that covariance is rank-deficient, and
+#'     liberal unless the actors are many relative to the degrees of
+#'     freedom. Residual: conditional minus pooled share, over its
+#'     cluster-robust standard error.}
+#'   \item{`"glmm"`}{Wald chi-square on the interaction of a log-linear
+#'     Poisson mixed model with cluster random effects at every level of
+#'     `actor`; needs lme4. Residual: observed minus expected count under
+#'     independence, over its cluster-robust standard error.}
+#' }
+#' The methods are described in full under *Nested data* in
+#' [mosaic_analysis()]. `nested = TRUE` needs per-sequence counts: a
+#' network built with `method = "relative"` or `"frequency"` that keeps its
+#' sequence data, or a `netobject_group` whose groups keep theirs. Other
+#' networks, and per-sequence counts that do not add up to the drawn table,
+#' raise an error of class `nestimate_bad_input`; a co-occurrence network
+#' raises one of class `nestimate_mosaic_undirected` (see Details). An
+#' `mcml` takes no `nested`. A `table` or
+#' `matrix` (or a plain array) takes it as a three-way table, rows x columns x actors (e.g.
+#' `table(var1, var2, actor)`); the mosaic draws the table summed over
+#' actors. A three-way table without `nested = TRUE`, or a two-way table
+#' with it, raises an error.
+#' Residuals a method leaves undefined are drawn at 0. For the tests as a
+#' table, all methods side by side, use [mosaic_test()].
+#'
+#' @details
+#' A mosaic needs counts, never probabilities. A network is drawn from the
+#' transition counts stored with it at estimation; failing that from its
+#' weights, when its method counts (such as `"frequency"`) and they are not
+#' scaled, thresholded or weighted; and failing that from first-order
+#' transitions recounted from its sequence data. A network that records no
+#' method is drawn from its weights if they are whole numbers. A
+#' `netobject_group` is counted from each group's sequences, or
+#' from the column sums of its weights when they are counts. A single
+#' network with none of these, such as an association network (`cor`,
+#' `pcor`, `glasso`, `ising`, `mgm`), raises an error.
+#'
+#' A co-occurrence network (`method = "co_occurrence"`) is undirected: it
+#' stores each unordered pair of positions in both mirrored cells and the
+#' same-state pairs once on the diagonal, so its matrix is not a table of
+#' row-by-column counts. The mosaic draws its table of pairs instead, each
+#' pair counted once and split equally between its two mirrored cells (so a
+#' cell can hold a half; Newman, 2003), and the residuals compare it with
+#' random pairing of the pair ends, which keeps how often each state ends a
+#' pair: `"permutation"` re-pairs the ends at random `n_perm` times, and
+#' `"asymptotic"` gives each unordered pair's multinomial residual under
+#' that null, as for genotypes under Hardy-Weinberg proportions (Guo &
+#' Thompson, 1992). The pairs of a sequence share its positions, so they
+#' are not independent counts, and `report = TRUE` or `nested = TRUE` on a
+#' co-occurrence network raises an error of class
+#' `nestimate_mosaic_undirected`. So does any mosaic of an undirected
+#' network whose diagonal holds each state's own occurrences rather than
+#' pairs: a windowed or one-hot co-occurrence network, `"wtna_cooccurrence"`
+#' and [cooccurrence()].
+#'
+#' A `netobject_group`
+#' must hold sequence networks: the group method counts whatever its
+#' networks' data hold, so a group of association networks is drawn
+#' without an error, each distinct numeric value counted as a state. An
+#' `mcml` is counted the same way as a network, layer by layer; a cluster
+#' with a single state has no table to draw: when it holds self-transitions
+#' it is left out of the per-cluster figure with a warning, and when it holds
+#' no transition at all the call stops with an error. When a row or
+#' column of the table is empty, its cells have no asymptotic residual and
+#' are drawn at 0; the other cells keep theirs. The geometry and the asymptotic
+#' residuals follow `tna::plot_mosaic()`; the function has its own name so
+#' the two packages can be attached together.
+#'
+#' @param x The object to draw: a `netobject`, `netobject_group`, `mcml` or
+#'   `htna` network, a contingency `table` (two-way, or three-way with the
+#'   clusters as the third dimension), a numeric count `matrix`, or a data
+#'   frame in long form (see `x_var`, `y_var` and `weight`). A `tna` model or a
+#'   `group_tna` (package tna) is first rebuilt as a network from its own
+#'   sequences (see [as_netobject()]).
+#' @param x_var,y_var,weight For a data frame: the column whose levels form
+#'   the mosaic's columns (each as wide as its total `weight`), the column
+#'   whose levels are stacked within each column (in proportion to their
+#'   share), and the column holding each row's weight, such as a count.
+#'   Levels keep their factor order, or sort alphabetically. `x_var`,
+#'   `y_var`, `weight`, `fill`, `colors` and `show_labels` given with any
+#'   other input raise an error of class `nestimate_bad_input`, as does
+#'   `label_size` outside `style = "flat"`.
+#' @param fill For a data frame: `"y"` (default) colours the segments by
+#'   `y_var`; the name of another column maps that column to the fill
+#'   instead (the first value per cell).
+#' @param colors For a data frame with `fill = "y"`: fill colours, either an
+#'   unnamed vector in level order (at least one per level) or a named
+#'   lookup such as `c(plan = "#0072B2")` that overrides only the levels
+#'   named. Default `NULL`, the Okabe-Ito palette, recycled.
+#' @param show_labels,label_size For a data frame: whether to print each
+#'   segment's percentage inside it (default `TRUE`; segments under 4% stay
+#'   unlabelled), and the label size (default `3.5`). With
+#'   `style = "flat"`, `label_size` also sizes the flat mosaic's tile
+#'   labels.
+#' @param level For an `mcml`: `"macro"` (default) draws one mosaic of the
+#'   cluster-by-cluster counts; `"clusters"` draws one mosaic per cluster,
+#'   as panels of one plot that share the residual scale.
+#' @param xlab,ylab Axis titles. The network and `mcml` methods draw none
+#'   by default (`NULL`); the `table` and `matrix` methods default to
+#'   `"Row"` and `"Column"`; a data frame defaults to the `x_var` name and
+#'   `"Proportion"`. Not drawn with `style = "flat"`.
+#' @param range The lower and upper limits of the residual colour scale, two
+#'   increasing numbers; residuals beyond them take the end colours. Default
+#'   `NULL`, which fits the symmetric range `c(-M, M)`, with `M` the largest
+#'   absolute residual (at least 1), so no tile is clipped. `c(-4, 4)`
+#'   matches tna's display.
+#' @param top_angle,left_angle Rotation, in degrees, of the column labels on
+#'   top and the segment labels on the left. Default `NULL`: 90 when an axis
+#'   has more than three levels, 0 otherwise. Not used with `style = "flat"`
+#'   or for the per-cluster `mcml` panels.
+#' @param residuals How the standardised residuals are computed.
+#'   `"permutation"` (default) shuffles one variable's labels against the
+#'   other `n_perm` times, which keeps both margins, and gives each cell
+#'   `(observed - mean) / sd` over the shuffles; a cell that never varies
+#'   gets 0. It does not rely on large expected counts, so it suits sparse
+#'   tables. `"asymptotic"` gives the adjusted residuals of
+#'   [stats::chisq.test()], `(O - E) / sqrt(E (1 - p_row) (1 - p_col))`, as
+#'   vcd and tna do. Used when `nested = FALSE`; given with `nested = TRUE`
+#'   it is ignored with a warning of class `nestimate_ignored_argument`.
+#' @param nested Whether the counts are nested in actors (transitions in
+#'   sequences, sequences in students or teams) and the residuals should
+#'   allow for it. Default `FALSE`: every count is an independent draw, as
+#'   before. `TRUE` draws the residuals of `nested_method`; see *Nested
+#'   data*.
+#' @param report Whether to report the overall test: `TRUE` adds it as the
+#'   plot subtitle and prints it as a one-row data frame with the columns
+#'   of [mosaic_test()] but `note`. The test is `nested_method` with
+#'   `nested = TRUE`, Pearson's chi-square otherwise. Default `FALSE`. Not
+#'   available for an `mcml`.
+#' @param nested_method With `nested = TRUE`, the method: `"rao_scott"`
+#'   (default), `"donner_klar"`, `"cmh"`, `"gee"` or `"glmm"`; see *Nested
+#'   data*. A method that cannot run on the design raises an error of class
+#'   `nestimate_bad_input`.
+#' @param actor With `nested = TRUE`, on a network or `netobject_group`:
+#'   `NULL` (default) makes every sequence its own actor; the name of a
+#'   column of the network's metadata (such as `"Actor"` or a team column,
+#'   as `actor` in [permutation()] and [bootstrap_network()]) pools the
+#'   sequences that share its value; several names give nested levels,
+#'   outermost first, which `"glmm"` models level by level and the other
+#'   methods reduce to the outermost. A name that is not a column raises an
+#'   error of class `nestimate_actor_missing`. `nested_method` and `actor`
+#'   given with `nested = FALSE` are ignored with a warning of class
+#'   `nestimate_ignored_argument`.
+#' @param n_perm The number of shuffles for `residuals = "permutation"`, at
+#'   least 2. Default `500`; use 1000 or more for stable values in the
+#'   tails.
+#' @param seed A seed for the shuffles, so the residuals repeat exactly. The
+#'   session's own random stream is left as it was. Default `NULL`. Ignored with
+#'   `residuals = "asymptotic"`.
+#' @param ncol For an `mcml` with `level = "clusters"`: the number of panel
+#'   columns. Default `2`. Accepted by the `netobject_group` method, whose
+#'   single mosaic does not use it.
+#' @param values Whether to print each tile's residual (one decimal) inside
+#'   it. Default `FALSE`. In the classic style the text is white on
+#'   strongly coloured tiles (absolute residual above 1.5) and dark grey
+#'   otherwise; with `style = "flat"` it is white on tiles whose absolute
+#'   residual exceeds 0.55 of the largest, and tiles too small for a label
+#'   stay blank.
+#' @param style `"classic"` (default) draws black-bordered tiles with axis
+#'   labels. `"flat"` draws the mosaic of [mosaic_analysis()]: white gutters
+#'   between tiles, labels beside them, no axes, and a ColorBrewer red-blue
+#'   residual ramp; `values = TRUE` then prints the residuals in the tiles,
+#'   and its styling arguments (`tile_label`, `col_label_side`,
+#'   `row_label_side`, `legend_position`, `legend_size`, `label_size`, ...)
+#'   go in `...`. An `mcml` with `level = "clusters"` and more than one
+#'   panel is drawn classic, with a message; an `htna` drawn flat loses its
+#'   actor-coloured labels, with a warning.
+#' @param ... With `style = "flat"`: styling arguments for the flat mosaic
+#'   of a network, table or matrix; an unknown name raises an error that
+#'   lists the valid ones. Raises `nestimate_bad_input` when the data-frame method, or the `mcml` method with `style = "classic"`, gets an argument it does not take; the other methods ignore such an argument with a warning.
+#'
+#' @return A `ggplot` object, one rectangle per cell (empty cells are left
+#'   out of the flat and data-frame mosaics), filled by the standardised
+#'   residual (by category for a data frame). Print it to draw
+#'   it, or add ggplot2 layers and themes. An `mcml` with
+#'   `level = "clusters"` gives one faceted `ggplot` with a panel per
+#'   cluster and one shared fill scale. An object of an unsupported class
+#'   raises an error.
+#' @references
+#' Friendly, M. (1994). Mosaic displays for multi-way contingency tables.
+#' \emph{Journal of the American Statistical Association}, 89(425),
+#' 190--200. \doi{10.1080/01621459.1994.10476460}
+#'
+#' Guo, S. W., & Thompson, E. A. (1992). Performing the exact test of
+#' Hardy-Weinberg proportion for multiple alleles. \emph{Biometrics},
+#' 48(2), 361--372. \doi{10.2307/2532296}
+#'
+#' Newman, M. E. J. (2003). Mixing patterns in networks.
+#' \emph{Physical Review E}, 67(2), 026126.
+#' \doi{10.1103/PhysRevE.67.026126}
+#'
+#' Rao, J. N. K., & Scott, A. J. (1984). On chi-squared tests for multiway
+#' contingency tables with cell proportions estimated from survey data.
+#' \emph{The Annals of Statistics}, 12(1), 46--60.
+#' \doi{10.1214/aos/1176346391}
+#'
+#' Donner, A., & Klar, N. (1994). Methods for comparing event rates in
+#' intervention studies when the unit of allocation is a cluster.
+#' \emph{American Journal of Epidemiology}, 140(3), 279--289.
+#' \doi{10.1093/oxfordjournals.aje.a117247}
+#'
+#' Landis, J. R., Heyman, E. R., & Koch, G. G. (1978). Average partial
+#' association in three-way contingency tables: A review and discussion of
+#' alternative tests. \emph{International Statistical Review}, 46(3),
+#' 237--254. \doi{10.2307/1402373}
+#'
+#' Liang, K.-Y., & Zeger, S. L. (1986). Longitudinal data analysis using
+#' generalized linear models. \emph{Biometrika}, 73(1), 13--22.
+#' \doi{10.1093/biomet/73.1.13}
 #' @export
 #' @examples
 #' data(group_regulation_long, package = "Nestimate")
@@ -426,16 +584,33 @@ plot_mosaic <- function(data,
 #'                      format = "long", actor = "Actor", action = "Action",
 #'                      order = "Time")
 #' mosaic_plot(net, seed = 1)
+#'
+#' # Transitions are nested in students' sequences, students in teams:
+#' mosaic_plot(net, nested = TRUE, actor = "Group", report = TRUE)
+#'
+#' # A tidy data frame: columns by group, segments by state
+#' df <- data.frame(
+#'   group = rep(c("A", "B", "C"), each = 3),
+#'   state = rep(c("s1", "s2", "s3"), 3),
+#'   count = c(10, 5, 2,  7, 8, 3,  4, 6, 12)
+#' )
+#' mosaic_plot(df, x_var = "group", y_var = "state", weight = "count")
 mosaic_plot <- function(x, ...) UseMethod("mosaic_plot")
 
 #' @export
 #' @rdname mosaic_plot
 mosaic_plot.default <- function(x, ...) {
-  stop("mosaic_plot: no method for class ",
+  # a tna model, a group_tna or a bare cograph_network: convert, dispatch again
+  if (.is_foreign_network(x)) {
+    x <- .native_network(x, "mosaic_plot()", need_data = TRUE,
+                         actor = list(...)[["actor"]])
+    return(mosaic_plot(x, ...))
+  }
+  stop(errorCondition(paste0("mosaic_plot: no method for class ",
        paste(class(x), collapse = "/"), ".\n",
-       "Supported: netobject, netobject_group, mcml, htna, table, matrix.\n",
-       "For a tidy data.frame, use plot_mosaic().",
-       call. = FALSE)
+       "Supported: netobject, netobject_group, mcml, htna, table, matrix, ",
+       "data.frame."),
+       class = "nestimate_bad_input", call = NULL))
 }
 
 #' @export
@@ -451,13 +626,23 @@ mosaic_plot.netobject <- function(x,
                                   seed = NULL,
                                   values = FALSE,
                                   style = c("classic", "flat"),
-                                  ...) {
+                                  ...,
+                                  nested = FALSE,
+                                  nested_method = c("rao_scott",
+                                                    "donner_klar", "cmh",
+                                                    "gee", "glmm"),
+                                  actor = NULL,
+                                  report = FALSE) {
+  method <- .resolve_nesting(nested, match.arg(nested_method),
+                             !missing(residuals), !missing(nested_method),
+                             actor)
   .mosaic_plot_impl(x, source_class = "netobject",
                     xlab = xlab, ylab = ylab, range = range,
                     top_angle = top_angle, left_angle = left_angle,
                     residuals = match.arg(residuals),
                     n_perm = n_perm, seed = seed, values = values,
-                    style = match.arg(style), ...)
+                    style = match.arg(style), nested_method = method,
+                    actor = actor, report = report, ...)
 }
 
 #' @export
@@ -473,13 +658,22 @@ mosaic_plot.htna <- function(x,
                              seed = NULL,
                              values = FALSE,
                              style = c("classic", "flat"),
-                             ...) {
+                             ...,
+                             nested = FALSE,
+                             nested_method = c("rao_scott", "donner_klar",
+                                               "cmh", "gee", "glmm"),
+                             actor = NULL,
+                             report = FALSE) {
+  method <- .resolve_nesting(nested, match.arg(nested_method),
+                             !missing(residuals), !missing(nested_method),
+                             actor)
   .mosaic_plot_impl(x, source_class = "htna",
                     xlab = xlab, ylab = ylab, range = range,
                     top_angle = top_angle, left_angle = left_angle,
                     residuals = match.arg(residuals),
                     n_perm = n_perm, seed = seed, values = values,
-                    style = match.arg(style), ...)
+                    style = match.arg(style), nested_method = method,
+                    actor = actor, report = report, ...)
 }
 
 #' @export
@@ -499,6 +693,7 @@ mosaic_plot.mcml <- function(x,
                              style = c("classic", "flat"),
                              ...) {
   style <- match.arg(style)
+  .mosaic_reject_df_args(style, ...)
   # The classic path takes no extra dots, so a stray arg is a typo -> reject.
   # The flat path legitimately forwards styling args to the renderer (validated
   # there), so only guard unused dots when classic.
@@ -521,12 +716,34 @@ mosaic_plot.mcml <- function(x,
   }
   dot_names <- names(dots)
   dot_names[!nzchar(dot_names)] <- paste0("..", which(!nzchar(dot_names)))
-  stop(
-    method, "() got unsupported argument",
-    if (length(dots) == 1L) ": " else "s: ",
-    paste(dot_names, collapse = ", "),
-    call. = FALSE
-  )
+  stop(errorCondition(
+    paste0(
+      method, "() got unsupported argument",
+      if (length(dots) == 1L) ": " else "s: ",
+      paste(dot_names, collapse = ", ")
+    ),
+    class = "nestimate_bad_input", call = NULL
+  ))
+}
+
+# An argument that reaches `...` and is read by nothing is named in a
+# warning; the call still returns what it returned without the argument.
+.warn_ignored_dots <- function(fn, ...) {
+  n_dots <- ...length()
+  if (n_dots == 0L) {
+    return(invisible(FALSE))
+  }
+  dot_names <- ...names() %||% rep("", n_dots)
+  dot_names[is.na(dot_names)] <- ""
+  unnamed <- !nzchar(dot_names)
+  dot_names[unnamed] <- paste0("..", which(unnamed))
+  warning(warningCondition(
+    paste0(fn, " ignored ",
+           if (n_dots == 1L) "an argument it does not take: "
+           else "arguments it does not take: ",
+           paste(dot_names, collapse = ", "), "."),
+    class = "nestimate_ignored_argument", call = NULL))
+  invisible(TRUE)
 }
 
 #' @export
@@ -544,13 +761,25 @@ mosaic_plot.netobject_group <- function(x,
                                         ncol = 2L,
                                         values = FALSE,
                                         style = c("classic", "flat"),
-                                        ...) {
+                                        ...,
+                                        nested = FALSE,
+                                        nested_method = c("rao_scott",
+                                                          "donner_klar",
+                                                          "cmh", "gee",
+                                                          "glmm"),
+                                        actor = NULL,
+                                        report = FALSE) {
+  method <- .resolve_nesting(nested, match.arg(nested_method),
+                             !missing(residuals), !missing(nested_method),
+                             actor)
   .mosaic_plot_impl(x, source_class = "netobject_group",
                     xlab = xlab, ylab = ylab, range = range,
                     top_angle = top_angle, left_angle = left_angle,
                     residuals = match.arg(residuals),
                     n_perm = n_perm, seed = seed, ncol = ncol,
-                    values = values, style = match.arg(style), ...)
+                    values = values, style = match.arg(style),
+                    nested_method = method, actor = actor,
+                    report = report, ...)
 }
 
 #' @export
@@ -566,17 +795,71 @@ mosaic_plot.table <- function(x,
                               seed = NULL,
                               values = FALSE,
                               style = c("classic", "flat"),
-                              ...) {
-  .mosaic_plot_tab(x, xlab = xlab, ylab = ylab, range = range,
+                              ...,
+                              nested = FALSE,
+                              nested_method = c("rao_scott", "donner_klar",
+                                                "cmh", "gee", "glmm"),
+                              report = FALSE) {
+  method <- .resolve_nesting(nested, match.arg(nested_method),
+                             !missing(residuals), !missing(nested_method),
+                             actor = NULL)
+  residuals <- match.arg(residuals)
+  # A three-way table is rows x columns x actors: the mosaic draws the
+  # pooled two-way table, nested = TRUE reads the actors.
+  counts <- if (length(dim(x)) == 3L) unclass(x) else NULL
+  tab <- if (is.null(counts)) x else as.table(rowSums(counts, dims = 2L))
+  if (!is.null(method) && is.null(counts)) {
+    stop(errorCondition(paste0(
+      "nested = TRUE needs the counts of each actor: pass a three-way ",
+      "table (rows x columns x actors), e.g. table(var1, var2, actor)."),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  if (is.null(method) && !is.null(counts)) {
+    stop(errorCondition(paste0(
+      "A three-way table is read as rows x columns x actors and needs ",
+      "nested = TRUE; pass a two-way table otherwise."),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  fit <- .mosaic_fit_report(tab, method, report, counts = counts)
+  .mosaic_plot_tab(tab, xlab = xlab, ylab = ylab, range = range,
                    top_angle = top_angle, left_angle = left_angle,
-                   residuals = match.arg(residuals),
+                   residuals = residuals,
                    n_perm = n_perm, seed = seed, values = values,
-                   style = match.arg(style), ...)
+                   style = match.arg(style), stdres = fit$stdres,
+                   subtitle = fit$subtitle, ...)
 }
 
 #' @export
 #' @rdname mosaic_plot
 mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
+
+#' @export
+#' @rdname mosaic_plot
+mosaic_plot.array <- function(x, ...) {
+  # Only a three-way array (rows x columns x actors) is read as a table;
+  # any other array keeps the default's "no method" error.
+  if (length(dim(x)) != 3L) return(mosaic_plot.default(x, ...))
+  mosaic_plot.table(as.table(x), ...)
+}
+
+#' @export
+#' @rdname mosaic_plot
+mosaic_plot.data.frame <- function(x,
+                                   x_var,
+                                   y_var,
+                                   weight,
+                                   fill = "y",
+                                   colors = NULL,
+                                   show_labels = TRUE,
+                                   label_size = 3.5,
+                                   xlab = NULL,
+                                   ylab = NULL,
+                                   ...) {
+  .mosaic_plot_check_unused_dots("mosaic_plot.data.frame", ...)
+  .mosaic_df_plot(x, x = x_var, y = y_var, weight = weight, fill = fill,
+                  colors = colors, show_labels = show_labels,
+                  label_size = label_size, x_label = xlab, y_label = ylab)
+}
 
 
 # ---- Shared worker for the 4 data-bearing classes ----------------------------
@@ -594,11 +877,32 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
                               residuals = "permutation",
                               n_perm = 500L, seed = NULL,
                               ncol = 2L, values = FALSE,
-                              style = c("classic", "flat"), ...) {
+                              style = c("classic", "flat"),
+                              nested_method = NULL, actor = NULL,
+                              report = FALSE, ...) {
   style  <- match.arg(style)
+  .mosaic_reject_df_args(style, ...)
   panels <- .mosaic_panels(x, source_class, level)
   xlab <- xlab %||% panels$xlab_default
   ylab <- ylab %||% panels$ylab_default
+
+  # nested = TRUE: count every actor's table and fit the method once;
+  # report = TRUE: the test line for the subtitle, the row printed.
+  nested <- NULL
+  if (isTRUE(panels$pairs) && (!is.null(nested_method) || isTRUE(report))) {
+    .mosaic_refuse_undirected("mosaic_plot()")
+  }
+  if (!is.null(nested_method) || isTRUE(report)) {
+    tab <- panels$tabs[[1L]]
+    arr <- if (is.null(nested_method)) NULL else
+      .mosaic_cluster_array(x, source_class, actor, tab)
+    nested <- .mosaic_fit_report(tab, nested_method, report,
+                                 counts = arr$counts, levels = arr$levels,
+                                 predictor = arr$predictor %||% "rows")
+  } else {
+    .assert("`report` must be TRUE or FALSE" =
+              is.logical(report) && length(report) == 1L && !is.na(report))
+  }
 
   # mcml level="clusters" is the only multi-panel case: one mosaic per
   # cluster, faceted into a single ggplot with one shared fill legend.
@@ -625,7 +929,9 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
                           residuals = residuals,
                           n_perm = n_perm, seed = seed,
                           axis_groups = ag, values = values,
-                          style = style, ...)
+                          style = style, stdres = nested$stdres,
+                          subtitle = nested$subtitle,
+                          pairs = isTRUE(panels$pairs), ...)
     if (!is.null(panels$titles)) p + ggplot2::ggtitle(panels$titles[[i]]) else p
   })
 
@@ -633,8 +939,9 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
   if (requireNamespace("gridExtra", quietly = TRUE)) {
     return(gridExtra::arrangeGrob(grobs = plots, ncol = ncol))
   }
-  warning("Install 'gridExtra' to combine grouped mosaics; returning a list.",
-          call. = FALSE)
+  warning(warningCondition(
+    "Install 'gridExtra' to combine grouped mosaics; returning a list.",
+    class = "nestimate_missing_package", call = NULL))
   plots
 }
 
@@ -778,7 +1085,17 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
     # sequences so the mosaic works on any estimation method (relative,
     # glasso, cor, ...). Falls through to the strict integer guard only
     # when neither path is available.
-    w <- .mosaic_count_or_stop(x)
+    if (isTRUE(x$method %in% .association_methods)) {
+      stop(errorCondition(sprintf(paste0(
+        "mosaic_plot(): this \"%s\" network holds variables, not ",
+        "transitions between states. Build it with a transition method or ",
+        "pass the sequences."), x$method),
+        class = "nestimate_bad_input", call = NULL))
+    }
+    # An undirected network is drawn from its table of unordered pairs, each
+    # pair counted once (see .mosaic_pair_table()).
+    pairs <- .mosaic_is_undirected(x)
+    w <- if (pairs) .mosaic_pair_table(x) else .mosaic_count_or_stop(x)
     axis_groups <- NULL
     # htna carries actor membership in $node_groups (data.frame node, group).
     # Reorder rows/cols so each actor block is contiguous, and pass the
@@ -800,7 +1117,8 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
                 titles = NULL,
                 xlab_default = NULL,
                 ylab_default = NULL,
-                axis_groups = list(axis_groups)))
+                axis_groups = list(axis_groups),
+                pairs = pairs))
   }
   if (identical(source_class, "netobject_group")) {
     # Single mosaic of the joint (group x state) contingency table -- an
@@ -810,6 +1128,7 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
     # method (relative, glasso, cor, ...) -- the chi-square is on state
     # marginals and never needs integer $weights. Falls back to
     # colSums($weights) with the integer-only guard when $data is absent.
+    .refuse_onehot_network(x, "mosaic_plot()")
     group_names <- names(x) %||% paste0("Group ", seq_along(x))
     weight_states <- unlist(lapply(x, function(g) rownames(g$weights)))
     data_states   <- unlist(lapply(x, function(g) {
@@ -851,7 +1170,8 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
     # works regardless of how the mcml was estimated.
     if (identical(level, "macro")) {
       if (is.null(x$macro) || is.null(x$macro$weights)) {
-        stop("mosaic_plot.mcml: x$macro$weights is missing.", call. = FALSE)
+        stop(errorCondition("mosaic_plot.mcml: x$macro$weights is missing.",
+                          class = "nestimate_bad_input", call = NULL))
       }
       w <- .mosaic_count_or_stop(
         list(weights = x$macro$weights, data = x$macro$data,
@@ -862,13 +1182,20 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
                   ylab_default = NULL))
     }
     if (is.null(x$clusters) || length(x$clusters) == 0L) {
-      stop("mosaic_plot.mcml: x$clusters is empty (compute_within = FALSE?).",
-           call. = FALSE)
+      stop(errorCondition(
+        "mosaic_plot.mcml: x$clusters is empty (compute_within = FALSE?).",
+        class = "nestimate_bad_input", call = NULL))
     }
     titles <- names(x$clusters) %||%
       paste0("Cluster ", seq_along(x$clusters))
     built <- lapply(seq_along(x$clusters), function(i) {
       cl <- x$clusters[[i]]
+      # One state gives no table whether or not it has self-transitions, so
+      # it is set aside before the count check (which stops on zero counts).
+      if (is.matrix(cl$weights) &&
+          (nrow(cl$weights) < 2L || ncol(cl$weights) < 2L)) {
+        return(NULL)
+      }
       w <- .mosaic_count_or_stop(
         list(weights = cl$weights, data = cl$data, method = x$meta$type),
         ctx = sprintf("cluster[%s]", titles[i]))
@@ -879,51 +1206,48 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
     })
     keep <- !vapply(built, is.null, logical(1L))
     if (!any(keep)) {
-      stop("mosaic_plot.mcml: no cluster has >= 2 states to draw a mosaic.",
-           call. = FALSE)
+      stop(errorCondition(
+        "mosaic_plot.mcml: no cluster has >= 2 states to draw a mosaic.",
+        class = "nestimate_bad_input", call = NULL))
     }
     if (!all(keep)) {
-      warning("mosaic_plot.mcml: skipping single-state cluster(s): ",
-              paste(titles[!keep], collapse = ", "), call. = FALSE)
+      warning(warningCondition(
+        paste0("mosaic_plot.mcml: skipping single-state cluster(s): ",
+               paste(titles[!keep], collapse = ", ")),
+        class = "nestimate_skipped_cluster", call = NULL))
     }
     return(list(tabs = built[keep], titles = titles[keep],
                 xlab_default = NULL,
                 ylab_default = NULL))
   }
-  stop("mosaic_plot: unknown source_class '", source_class, "'.",
-       call. = FALSE)
+  stop(errorCondition(
+    paste0("mosaic_plot: unknown source_class '", source_class, "'."),
+    class = "nestimate_bad_input", call = NULL))
 }
 
 
-# Resolve a transition count matrix for a single netobject. Mosaic residuals
-# are defined for count tables. If $weights is already integer-valued
-# (method = "frequency" / "co_occurrence") use it directly. Otherwise, when
-# the raw $data sequences are available, recount order-1 transition counts
-# from them so the mosaic works on any estimation method (relative, glasso,
-# cor, ...) -- mirroring the documented fallback honored by the
-# netobject_group path. Falls through to the strict integer guard only when
-# $data is also absent.
+# Resolve a transition count matrix for a single netobject (or an mcml
+# layer, passed as list(weights, data, method)). Mosaic residuals and the
+# tests behind them are defined on counts, never on probabilities that happen
+# to be whole numbers (a relative network whose rows are 0/1). In order:
+# 1. the transition counts stored at estimation ($frequency_matrix), which
+#    follow the network's own construction (start/end states, concat, ...);
+# 2. the weights, when the method declares them counts and they are neither
+#    scaled nor thresholded nor weighted;
+# 3. plain order-1 transitions recounted from the sequences in $data (the
+#    path of a relative network without stored counts, and of mcml layers of
+#    type "tna");
+# 4. the weights of a network whose method is not recorded, if whole numbers.
+# A network that declares a method with non-count weights and keeps neither
+# counts nor sequences raises nestimate_bad_input.
 .mosaic_count_or_stop <- function(x, ctx = NULL) {
   w <- x$weights
-  is_count_mat <- function(m) {
-    is.matrix(m) && is.numeric(m) && all(is.finite(m)) &&
-      all(m >= 0) && all(abs(m - round(m)) <= 1e-8) && sum(m) > 0
-  }
-  # 1. $weights are already integer counts (method = "frequency" /
-  #    "co_occurrence") -- use them directly.
-  if (is_count_mat(w)) return(w)
-  # 2. The estimator's own stored transition counts. Every build_network
-  #    netobject preserves $frequency_matrix, which reflects the actual
-  #    count construction (begin_state/end_state/concat/weighted params,
-  #    one-hot WTNA, ...). Prefer it over a naive raw recount so the mosaic
-  #    agrees with the network and does not break on one-hot data (Codex
-  #    review).
   fm <- x$frequency_matrix
-  if (is_count_mat(fm)) return(fm)
-  # 3. Last resort: recount plain order-1 transitions from raw $data. This
-  #    is what lets a row-normalised network (tna / relative / glasso) still
-  #    produce a count-based mosaic -- and is the path mcml clusters take,
-  #    since their stored $weights are probabilities under type = "tna".
+  if (.mosaic_is_count_matrix(fm)) return(fm)
+  method <- .mosaic_method_name(x)
+  if (.mosaic_weights_are_counts(x, method) && .mosaic_is_count_matrix(w)) {
+    return(w)
+  }
   if (!is.null(x$data) &&
       (is.data.frame(x$data) || is.matrix(x$data))) {
     alphabet <- rownames(w) %||% colnames(w)
@@ -931,7 +1255,180 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
                                  id = NULL, alphabet = alphabet)
     return(.mosaic_weights_or_stop(counts, "frequency", ctx))
   }
-  .mosaic_weights_or_stop(w, x$method, ctx)
+  if (!nzchar(method)) return(.mosaic_weights_or_stop(w, x$method, ctx))
+  pre <- if (is.null(ctx)) "mosaic_plot: " else
+    paste0("mosaic_plot [", ctx, "]: ")
+  stop(errorCondition(sprintf(paste0(
+    "%sthe weights of this \"%s\" network are not counts (scaled, ",
+    "thresholded, weighted or probabilities), and it keeps neither its ",
+    "transition counts nor its sequences to count them again. Pass the ",
+    "count matrix itself, or a network built with its data."),
+    pre, method),
+    class = "nestimate_bad_input", call = NULL))
+}
+
+# Finite, non-negative, whole numbers with a positive total.
+.mosaic_is_count_matrix <- function(m) {
+  is.matrix(m) && is.numeric(m) && all(is.finite(m)) &&
+    all(m >= 0) && all(abs(m - round(m)) <= 1e-8) && sum(m) > 0
+}
+
+# The network's method with aliases resolved; "" when none is recorded.
+.mosaic_method_name <- function(x) {
+  m <- x$method
+  if (!is.character(m) || length(m) != 1L || is.na(m)) return("")
+  .resolve_method_alias(m)
+}
+
+# Whether the stored weights are the counts themselves: a counting method
+# (an mcml layer gives its `type`), with no scaling, threshold or
+# per-sequence weighting applied.
+.mosaic_weights_are_counts <- function(x, method) {
+  counting <- method %in% c("frequency", "reverse", "ngram", "co_occurrence",
+                            "raw", "cooccurrence", "aggregate") ||
+    (method %in% c("wtna", "wtna_cooccurrence") &&
+       !identical(.param_get(x$params, "type"), "relative"))
+  scaled <- length(x$scaling) > 0L && !identical(x$scaling, "none")
+  counting && !scaled && !isTRUE(x$threshold > 0) &&
+    !isTRUE(.param_get(x$params, "weighted", FALSE))
+}
+
+
+# ---- Undirected (co-occurrence) networks ----
+#
+# A co-occurrence network of sequence positions counts every unordered pair
+# of positions once, but stores pair {a, b} in both mirrored cells [a, b] and
+# [b, a] (and {a, a} once on the diagonal). Its matrix is therefore not a
+# table of independent row-by-column counts: the total is inflated and, under
+# independence, the diagonal falls short of the margins' product. The mosaic
+# draws the table of unordered pairs instead, each pair once and split
+# equally between its two mirrored cells (the symmetric mixing matrix of
+# Newman 2003), and the tests refuse it (.mosaic_refuse_undirected()).
+
+.mosaic_undirected_methods <- c("co_occurrence", "wtna_cooccurrence",
+                                "co_occurrence_fn")
+
+#' @noRd
+.mosaic_is_undirected <- function(x) {
+  isFALSE(x$directed) ||
+    .mosaic_method_name(x) %in% .mosaic_undirected_methods
+}
+
+# The table of unordered pairs of an undirected network: [a, a] the pairs
+# {a, a}, [a, b] = [b, a] half the pairs {a, b}, so the total is the number
+# of pairs. Only a positional co-occurrence network (no windows, not
+# one-hot) is a table of pairs: the others hold each state's own
+# occurrences on the diagonal and are refused.
+#' @noRd
+.mosaic_pair_table <- function(x) {
+  method <- .mosaic_method_name(x)
+  params <- x$params
+  positional <- identical(method, "co_occurrence") &&
+    !.is_onehot_params(params) &&
+    is.null(.param_get(params, "window_size")) &&
+    !isTRUE(attr(x$data, "windowed"))
+  if (!positional) {
+    stop(errorCondition(sprintf(paste0(
+      "mosaic_plot(): this undirected \"%s\" network counts how often states ",
+      "occur together, with each state's own occurrences on the diagonal, ",
+      "so it is not a table of pairs and has no mosaic. A co-occurrence ",
+      "network of sequence positions, build_network(method = ",
+      "\"co_occurrence\") without windows, can be drawn."),
+      if (nzchar(method)) method else "unknown"),
+      class = c("nestimate_mosaic_undirected", "nestimate_bad_input"),
+      call = NULL))
+  }
+  w <- x$weights
+  if (!.mosaic_weights_are_counts(x, method) ||
+      !.mosaic_is_count_matrix(w)) {
+    if (!is.data.frame(x$data) || nrow(x$data) == 0L) {
+      stop(errorCondition(paste0(
+        "mosaic_plot(): the weights of this co-occurrence network are not ",
+        "pair counts (scaled, thresholded or weighted) and it keeps no ",
+        "sequences to count them again."),
+        class = "nestimate_bad_input", call = NULL))
+    }
+    # Count the pairs again, unweighted, as the estimator counts them.
+    states <- rownames(w)
+    p <- params
+    p$weighted <- FALSE
+    per <- .precompute_per_sequence(
+      .resampling_transition_data(x$data, x$metadata, p),
+      "co_occurrence", p, states)
+    w <- matrix(colSums(per), length(states), length(states), byrow = TRUE,
+                dimnames = list(states, states))
+    w <- .mosaic_weights_or_stop(w, "co_occurrence")
+  }
+  (w + diag(diag(w), nrow(w))) / 2
+}
+
+# Refuse a test on an undirected network: Pearson's chi-square and the
+# clustered tests assume one independent count per cell, and the pairs of a
+# sequence share its positions. A null simulation (iid uniform states, 40
+# sequences of 4) rejected 200 of 200 at alpha = 0.05 on the mirrored table.
+#' @noRd
+.mosaic_refuse_undirected <- function(what) {
+  stop(errorCondition(paste0(
+    what, ": a co-occurrence network is undirected. Each pair of states is ",
+    "counted in both of its mirrored cells and every position pairs with ",
+    "all others in its sequence, so the counts are not independent ",
+    "row-by-column observations and Pearson's and the clustered tests do ",
+    "not hold their level on them. Test a directed network (method = ",
+    "\"relative\" or \"frequency\"); mosaic_plot() still draws the pairs ",
+    "without `report` or `nested`."),
+    class = c("nestimate_mosaic_undirected", "nestimate_bad_input"),
+    call = NULL))
+}
+
+# Standardised residuals of a table of unordered pairs (from
+# .mosaic_pair_table()), one value per pair mirrored into both cells. The
+# null is random pairing: the 2M pair ends, each a state, are matched at
+# random, which keeps how often each state ends a pair (the Hardy-Weinberg
+# null for genotypes; Guo & Thompson 1992). Under it pair {a, b} has
+# probability 2 p_a p_b (a != b) and {a, a} p_a^2, with p_a the share of
+# ends in state a. "permutation" shuffles and re-pairs the ends n_perm times
+# and gives (observed - mean) / sd; "asymptotic" gives the multinomial
+# residual (U - M pi) / sqrt(M pi (1 - pi)). A cell that never varies, or
+# has no expected pair, gets 0 / NA (drawn at 0).
+#' @noRd
+.mosaic_pair_stdres <- function(tab, residuals = "permutation",
+                                n_perm = 500L, seed = NULL) {
+  s <- nrow(tab)
+  upper <- upper.tri(tab, diag = TRUE)
+  u_mat <- tab + t(tab)
+  diag(u_mat) <- diag(tab)
+  u_obs <- round(u_mat[upper])
+  ends <- round(2 * rowSums(tab))
+  n_pairs <- sum(u_obs)
+  z <- if (identical(residuals, "permutation")) {
+    .assert(n_perm >= 2L)
+    if (!is.null(seed)) .local_seed(seed)
+    ends_long <- rep(seq_len(s), times = ends)
+    first <- seq.int(1L, length(ends_long), by = 2L)
+    perm <- vapply(seq_len(n_perm), function(b) {
+      sh <- ends_long[sample.int(length(ends_long))]
+      lo <- pmin(sh[first], sh[first + 1L])
+      hi <- pmax(sh[first], sh[first + 1L])
+      tabulate(lo + (hi - 1L) * s, nbins = s * s)[which(upper)]
+    }, numeric(sum(upper)))
+    perm <- matrix(perm, nrow = sum(upper))
+    mean_perm <- rowMeans(perm)
+    sd_perm <- sqrt(rowMeans((perm - mean_perm)^2) * n_perm / (n_perm - 1L))
+    out <- (u_obs - mean_perm) / sd_perm
+    out[!is.finite(out)] <- 0
+    out
+  } else {
+    p <- ends / sum(ends)
+    pi_mat <- 2 * outer(p, p)
+    diag(pi_mat) <- p^2
+    pi_u <- pi_mat[upper]
+    .nest_safe_div(u_obs - n_pairs * pi_u,
+                   sqrt(n_pairs * pi_u * (1 - pi_u)))
+  }
+  res <- matrix(NA_real_, s, s, dimnames = dimnames(tab))
+  res[upper] <- z
+  res[lower.tri(res)] <- t(res)[lower.tri(res)]
+  res
 }
 
 # Validate that a weight matrix is mosaic-able (finite, non-negative, integer-
@@ -940,15 +1437,23 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
 .mosaic_weights_or_stop <- function(w, method, ctx = NULL) {
   pre <- if (is.null(ctx)) "mosaic_plot: " else paste0("mosaic_plot [", ctx, "]: ")
   if (!is.matrix(w) || !is.numeric(w) || !all(is.finite(w))) {
-    stop(pre, "$weights must be a finite numeric matrix.", call. = FALSE)
+    stop(errorCondition(
+      paste0(pre, "$weights must be a finite numeric matrix."),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (any(w < 0) || any(abs(w - round(w)) > 1e-8)) {
-    stop(pre, "only defined for integer-valued weight matrices ",
-         "(method = 'frequency' or 'co_occurrence'). Got method = ",
-         method %||% "<unknown>", ".", call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        pre,
+        "only defined for integer-valued weight matrices ",
+        "(method = 'frequency' or 'co_occurrence'). Got method = ",
+        method %||% "<unknown>",
+        "."),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (sum(w) <= 0) {
-    stop(pre, "total weight is zero -- nothing to draw.", call. = FALSE)
+    stop(errorCondition(paste0(pre, "total weight is zero -- nothing to draw."),
+                        class = "nestimate_bad_input", call = NULL))
   }
   w
 }
@@ -958,7 +1463,7 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
 # +/-1 to keep the legend readable on near-independent tables.
 .mosaic_residual_limits <- function(stdres, range) {
   if (!is.null(range)) {
-    stopifnot(is.numeric(range), length(range) == 2L, range[1L] < range[2L])
+    .assert(is.numeric(range), length(range) == 2L, range[1L] < range[2L])
     return(range)
   }
   m <- max(abs(stdres), na.rm = TRUE)
@@ -1002,8 +1507,8 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
 # tabulate() over a column-major linear index, stacked into a (n*m) x B
 # matrix; row means and row sds in closed form.
 .mosaic_perm_stdres <- function(tab, n_perm = 500L, seed = NULL) {
-  stopifnot(n_perm >= 2L)
-  if (!is.null(seed)) set.seed(seed)
+  .assert(n_perm >= 2L)
+  if (!is.null(seed)) .local_seed(seed)
   n <- nrow(tab); m <- ncol(tab)
   cells <- expand.grid(row_i = seq_len(n), col_j = seq_len(m))
   freqs <- as.vector(tab)
@@ -1025,17 +1530,19 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
 }
 
 .mosaic_rect_data <- function(tab, residuals = "permutation",
-                              n_perm = 500L, seed = NULL) {
+                              n_perm = 500L, seed = NULL, stdres = NULL,
+                              pairs = FALSE) {
   n <- nrow(tab); m <- ncol(tab)
   if (n < 1L || m < 1L) {
-    stop("mosaic_plot: contingency table must have >= 1 row and column.",
-         call. = FALSE)
+    stop(errorCondition(
+      "mosaic_plot: contingency table must have >= 1 row and column.",
+      class = "nestimate_bad_input", call = NULL))
   }
   rs <- rowSums(tab)
   total <- sum(rs)
   if (total <= 0) {
-    stop("mosaic_plot: total weight is zero -- nothing to draw.",
-         call. = FALSE)
+    stop(errorCondition("mosaic_plot: total weight is zero -- nothing to draw.",
+         class = "nestimate_bad_input", call = NULL))
   }
   widths <- c(0, cumsum(rs)) / total
   heights <- vapply(seq_len(n), function(i) {
@@ -1051,14 +1558,26 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
   row_labels <- rownames(tab) %||% as.character(seq_len(n))
   col_labels <- colnames(tab) %||% as.character(seq_len(m))
 
-  stdres <- if (identical(residuals, "permutation")) {
+  # `stdres` given: residuals computed upstream (the clustered methods).
+  stdres <- if (!is.null(stdres)) {
+    .assert("precomputed residuals must match the table shape" =
+              identical(dim(stdres), dim(tab)))
+    stdres
+  } else if (isTRUE(pairs)) {
+    # A table of unordered pairs: random pairing, not shuffled labels.
+    .mosaic_pair_stdres(tab, residuals = residuals, n_perm = n_perm,
+                        seed = seed)
+  } else if (identical(residuals, "permutation")) {
     .mosaic_perm_stdres(tab, n_perm = n_perm, seed = seed)
   } else {
     suppressWarnings(stats::chisq.test(tab))$stdres
   }
-  if (is.null(stdres) || !all(is.finite(stdres))) {
+  if (is.null(stdres)) {
     stdres <- matrix(0, n, m)
   }
+  # A cell of an empty row or column has no expected count, so no residual:
+  # draw it as 0 and keep every other cell's residual.
+  stdres[!is.finite(stdres)] <- 0
 
   d <- data.frame(
     xmin   = widths[i_idx] + row_offset,
@@ -1088,27 +1607,44 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
                              top_angle = NULL, left_angle = NULL,
                              residuals = "permutation", n_perm = 500L,
                              seed = NULL, axis_groups = NULL,
-                             values = FALSE, style = "classic", ...) {
+                             values = FALSE, style = "classic",
+                             stdres = NULL, subtitle = NULL, pairs = FALSE,
+                             ...) {
+  .mosaic_reject_df_args(style, ...)
   d <- .mosaic_rect_data(tab, residuals = residuals,
-                         n_perm = n_perm, seed = seed)
+                         n_perm = n_perm, seed = seed, stdres = stdres,
+                         pairs = pairs)
+  legend_name <- if (is.null(stdres)) "Standardized\nresidual" else
+    "Cluster-adjusted\nresidual"
   # "flat" routes to the ported Saqrmisc renderer: white gutters, theme_void,
   # in-tile labels. `values = TRUE` maps to in-tile standardized residuals,
   # unless the caller passes an explicit `tile_label` via `...`.
   if (identical(style, "flat")) {
     if (!is.null(axis_groups)) {
-      warning("mosaic_plot: group-coloured axis strips are not drawn in ",
-              "style = 'flat'; use style = 'classic' for the htna group ",
-              "annotation.", call. = FALSE)
+      warning(warningCondition(paste0(
+        "mosaic_plot: group-coloured axis strips are not drawn in ",
+        "style = 'flat'; use style = 'classic' for the htna group ",
+        "annotation."),
+        class = "nestimate_ignored_argument", call = NULL))
     }
     dots <- list(...)
     if (is.null(dots$tile_label)) {
       dots$tile_label <- if (isTRUE(values)) "residual" else "none"
     }
+    # Only a nested fill gets its own legend title; an explicit
+    # legend_title (NULL included) is kept as given.
+    if (!is.null(stdres) && !"legend_title" %in% names(dots)) {
+      dots$legend_title <- legend_name
+    }
     .mosaic_flat_check_args(names(dots))
-    return(do.call(.mosaic_flat_draw,
-                   c(list(res = attr(d, "stdres"), tab = tab, range = range),
-                     dots)))
+    p <- do.call(.mosaic_flat_draw,
+                 c(list(res = attr(d, "stdres"), tab = tab, range = range),
+                   dots))
+    if (!is.null(subtitle)) p <- p + ggplot2::labs(subtitle = subtitle)
+    return(p)
   }
+  # Classic style reads nothing from `...`.
+  .warn_ignored_dots("mosaic_plot(style = \"classic\")", ...)
   widths     <- attr(d, "widths")
   heights    <- attr(d, "heights")
   row_labels <- attr(d, "row_labels")
@@ -1125,7 +1661,7 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
     ggplot2::geom_rect(color = "black", linewidth = 0.4,
                        show.legend = TRUE) +
     ggplot2::scale_fill_gradient2(
-      name   = "Standardized\nresidual",
+      name   = legend_name,
       oob    = scales::oob_squish,
       low    = "#D33F6A",
       high   = "#4A6FE3",
@@ -1174,6 +1710,8 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
       values = c(`TRUE` = "white", `FALSE` = "grey20"), guide = "none"
     )
   }
+  # Added only when reported, so default plots carry no subtitle entry.
+  if (!is.null(subtitle)) p <- p + ggplot2::labs(subtitle = subtitle)
   p
 }
 
@@ -1181,16 +1719,39 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
 # Validate flat-styling argument names against the renderer's formals, so an
 # unknown / mistyped arg (or a mosaic_plot-only arg like `values`) fails with a
 # clear, listed message instead of an opaque base-R "unused argument" error.
+# The arguments of mosaic_plot.data.frame() mean nothing for a network,
+# table or matrix; classic style would otherwise ignore them silently.
+# `label_size` also sizes the tile labels of the flat renderer.
+.mosaic_reject_df_args <- function(style, ...) {
+  df_args <- c("x_var", "y_var", "weight", "fill", "colors", "show_labels",
+               if (!identical(style, "flat")) "label_size")
+  given <- intersect(names(list(...)), df_args)
+  if (length(given)) {
+    stop(errorCondition(paste0(
+      "`", paste(given, collapse = "`, `"), "` ",
+      if (length(given) == 1L) "applies" else "apply",
+      " to data-frame input only; a network, table or matrix is drawn ",
+      "from its own counts."),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  invisible(TRUE)
+}
+
 .mosaic_flat_check_args <- function(nms) {
   nms  <- nms[nzchar(nms)]
   valid <- setdiff(names(formals(.mosaic_flat_draw)), c("res", "tab"))
   bad  <- setdiff(nms, valid)
   if (length(bad)) {
-    stop("mosaic flat style: unsupported styling argument",
-         if (length(bad) > 1L) "s" else "", ": ",
-         paste(bad, collapse = ", "),
-         ".\n  Valid styling arguments: ", paste(valid, collapse = ", "), ".",
-         call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "mosaic flat style: unsupported styling argument",
+        if (length(bad) > 1L) "s" else "",
+        ": ",
+        paste(bad, collapse = ", "),
+        ".\n  Valid styling arguments: ",
+        paste(valid, collapse = ", "),
+        "."),
+      class = "nestimate_bad_input", call = NULL))
   }
   invisible(TRUE)
 }
@@ -1225,8 +1786,8 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
   pct_base       <- match.arg(pct_base)
   col_label_side <- match.arg(col_label_side)
   row_label_side <- match.arg(row_label_side)
-  stopifnot("residual matrix must match the contingency table shape" =
-              identical(dim(res), dim(tab)))
+  .assert("residual matrix must match the contingency table shape" =
+            identical(dim(res), dim(tab)))
 
   rn <- rownames(tab); cn <- colnames(tab)
   R  <- nrow(tab); C <- ncol(tab)
@@ -1261,7 +1822,7 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
 
   raw_txt <- switch(tile_label,
     none     = rep("", nrow(tiles)),
-    count    = formatC(tiles$freq, format = "d", big.mark = ","),
+    count    = formatC(tiles$freq, format = "fg", big.mark = ","),  # half pairs show as .5
     percent  = paste0(formatC(pct, format = "f", digits = 1), "%"),
     residual = formatC(tiles$stdres, format = "f", digits = 1),
     category = tiles$col)
@@ -1649,9 +2210,11 @@ mosaic_plot.matrix <- function(x, ...) mosaic_plot.table(as.table(x), ...)
     combine <- length(groups) <= 3L
   }
   if (isTRUE(combine) && !requireNamespace("gridExtra", quietly = TRUE)) {
-    stop("legend = 'per_facet' with combine = TRUE requires the ",
-         "'gridExtra' package. Install it, set combine = FALSE, or pick ",
-         "a different legend value.", call. = FALSE)
+    stop(errorCondition(paste0(
+      "legend = 'per_facet' with combine = TRUE requires the ",
+      "'gridExtra' package. Install it, set combine = FALSE, or pick ",
+      "a different legend value."),
+      class = "nestimate_missing_package", call = NULL))
   }
 
   # Per-panel palettes: each group is independent, so colors restart from
@@ -1709,7 +2272,7 @@ print.nestimate_facet_plot <- function(x, ...) {
 #' @rdname plot_state_frequencies
 #' @export
 print.nestimate_facet_list <- function(x, ...) {
-  for (p in x) print(p)
+  lapply(x, print)
   invisible(x)
 }
 
@@ -1855,122 +2418,133 @@ knit_print.nestimate_facet_list <- function(x, ...) {
 # Generic + methods (exported)
 # ------------------------------------------------------------------------------
 
-#' Plot State Frequency Distributions
+#' Plot state frequencies as treemaps or bars
 #'
-#' Visualise state (node) frequency distributions across groups for any
-#' Nestimate object that carries sequence data: a single \code{netobject},
-#' a \code{netobject_group}, an \code{mcml} model, or an \code{htna} network.
+#' @description
+#' `plot_state_frequencies()` counts how often each state occurs in the
+#' sequences behind a network and draws the shares, per group, as treemaps
+#' or bars; it returns the chart together with the table of counts. It
+#' takes a `netobject`, a `netobject_group` (one group per network), an
+#' `mcml` (one group per cluster) or an `htna` network (one group per
+#' actor). A single `netobject` is one group, `"all"`, unless it carries
+#' node groups, which then form the groups. Missing and empty cells are not
+#' counted.
 #'
-#' The marimekko layout is dispatched per class:
-#' \itemize{
-#'   \item For \code{mcml}, where states partition cleanly into clusters,
-#'     the chart is a hierarchical 2D marimekko: cluster columns of width
-#'     proportional to cluster total, segments stacked vertically with
-#'     heights proportional to within-cluster state proportions.
-#'   \item For all other classes (\code{netobject}, \code{netobject_group},
-#'     \code{htna}), each group is rendered as its own panel containing a
-#'     squarified treemap: each state becomes a rectangular tile whose
-#'     AREA is exactly proportional to the state's share within that group.
-#'     Single-panel when no groups exist; faceted when groups are present.
-#' }
+#' With `style = "marimekko"` (default), each group is a treemap whose
+#' tiles have areas proportional to the states' shares within that group.
+#' The groups of a `netobject` or `netobject_group` are panels of one plot,
+#' with the states in the same order and colours in every panel. The actors
+#' of an `htna` network and the clusters of an `mcml` usually have states
+#' of their own, so each is drawn as a separate treemap with its own legend
+#' (`legend = "per_facet"`). An `mcml` drawn with any other legend is a
+#' single marimekko instead: one column per cluster, as wide as the
+#' cluster's share of all events, with its states stacked by their share
+#' within the cluster. With `style = "bars"`, each group is a panel of
+#' horizontal bars, one per state.
 #'
-#' The bar style produces horizontal bars (state on the y-axis), faceted by
-#' group when groups exist. All variants use the Okabe-Ito palette.
+#' The shares describe how often states occur, not how they follow each
+#' other. Two groups can have the same state mix and different
+#' transitions; compare the networks for that, with [permutation()].
+#' [mosaic_plot()] shows which cells of a `netobject_group`'s
+#' group-by-state table depart from independence.
 #'
-#' @param x A \code{netobject}, \code{netobject_group}, \code{mcml}, or
-#'   \code{htna} object. For the \code{print()}, \code{plot()} and
-#'   \code{as.data.frame()} methods: the \code{state_freq} object returned by
-#'   \code{plot_state_frequencies()}; for the \code{print()} methods of the
-#'   per-facet figure, an object of class \code{nestimate_facet_plot} or
-#'   \code{nestimate_facet_list}.
-#' @param style One of:
-#'   \itemize{
-#'     \item \code{"marimekko"} (default) -- per-group treemap panels with
-#'       cumulative-width geometry; tile area = within-group state share.
-#'     \item \code{"bars"} -- horizontal bars sorted by frequency, faceted
-#'       per group.
-#'   }
-#'   For chi-square mosaics of a (group x state) contingency table, use
-#'   \code{\link{mosaic_plot}} directly -- it is kept as a separate
-#'   function with its own dispatch surface.
-#' @param metric For \code{style = "bars"}: which value the bar length
-#'   encodes -- \code{"prop"} (default) or \code{"freq"}. Treemap and
-#'   hierarchical-marimekko areas always encode proportion within group.
-#' @param label Inline tile / bar annotation. All formats render on a
-#'   single line.
-#'   \itemize{
-#'     \item \code{"prop"} (default) -- proportion only, e.g. \code{"66\%"}
-#'     \item \code{"freq"} -- count only, e.g. \code{"1,234"}
-#'     \item \code{"both"} -- count + proportion, e.g. \code{"1,234 (66\%)"}
-#'     \item \code{"state"} -- state name only, e.g. \code{"Average"}
-#'     \item \code{"all"} -- state + proportion, e.g. \code{"Average (66\%)"}
-#'     \item \code{"none"} -- no inline labels
-#'   }
-#' @param legend Legend position. \code{"auto"} (default) resolves per
-#'   style: \code{"none"} for \code{style = "bars"} (the y-axis already
-#'   names every state, so a colour legend is redundant);
-#'   \code{"per_facet"} for \code{htna}/\code{mcml} treemaps (state
-#'   vocabularies differ per panel, so each gets its own legend);
-#'   \code{"bottom"} for single-network and \code{netobject_group}
-#'   treemaps (shared state vocabulary, one shared legend).
-#'   Override with any of \code{"bottom"}, \code{"top"}, \code{"right"},
-#'   \code{"left"}, \code{"none"}, or \code{"per_facet"}. \code{"per_facet"}
-#'   is silently demoted to \code{"bottom"} when every group shares the same
-#'   state vocabulary (repeating one legend per panel would be redundant);
-#'   when it does take effect it returns a \code{gtable} (requiring the
-#'   \pkg{gridExtra} package) or a list of ggplots, per \code{combine}.
-#' @param legend_dir Legend internal layout: \code{"auto"} (default --
-#'   horizontal for top/bottom, vertical for left/right), or force
-#'   \code{"horizontal"} or \code{"vertical"} regardless of position.
-#' @param legend_frame \code{"none"} (default) for an unframed legend, or
-#'   \code{"border"} to draw a thin grey rectangle around the legend
-#'   ("legend enclosed in a square").
-#' @param sort_states One of \code{"frequency"} (default -- most frequent
-#'   first), \code{"alpha"}, or \code{"none"}.
-#' @param colors Optional colors overriding the default Okabe-Ito state
-#'   palette. Either an unnamed vector applied in state order (length at
-#'   least the number of unique states), or a named lookup
-#'   (\code{c(plan = "#0072B2")}) overriding only the states you name.
-#' @param label_size Numeric size of inline labels (max size when
-#'   \pkg{ggfittext} is installed -- text auto-shrinks per tile).
-#' @param abbreviate Abbreviate state names. \code{FALSE} (default) shows
-#'   full names; \code{TRUE} truncates to the first 3 characters via
-#'   \code{base::abbreviate()} (which extends the truncation as needed to
-#'   keep names unique after collision); a positive integer sets the
-#'   target minimum length explicitly (e.g. \code{abbreviate = 4}).
-#'   Affects tile labels, the legend, and the tidy table returned by
-#'   \code{as.data.frame()}.
-#' @param include_macro For \code{mcml} only: prepend a \code{"macro"}
-#'   reference column showing aggregate state frequencies across all
-#'   clusters. Default \code{FALSE}.
-#' @param combine For \code{legend = "per_facet"} only. \code{"auto"}
-#'   (default) returns a single combined gtable for 1-3 panels and a
-#'   list of ggplots (one per panel) for 4+ panels -- many-cluster
-#'   \code{mcml} layouts read better as separate figures than as a tile
-#'   grid. \code{TRUE} forces a combined gtable via \pkg{gridExtra};
-#'   \code{FALSE} forces a list (knitr renders each at the chunk's full
-#'   \code{fig.width} / \code{fig.height}).
-#' @param node_groups Optional named character vector mapping node labels to
-#'   semantic groups. When supplied, panels (or bars) are coloured / annotated
-#'   by group rather than by individual state, so state-level palettes can
-#'   collapse onto a smaller categorical legend.
-#' @param ncol For \code{legend = "per_facet"} with \code{combine = TRUE}:
-#'   number of columns in the grid arrangement. \code{NULL} (default)
-#'   picks 1, 2, or 3 columns based on the number of panels.
-#' @param ... Reserved for future use. In \code{as.data.frame.state_freq()},
-#'   \code{plot.state_freq()}, \code{print.state_freq()},
-#'   \code{print.nestimate_facet_list()} and \code{print.nestimate_facet_plot()}:
+#' @param x The object to count: a `netobject`, `netobject_group`, `mcml` or
+#'   `htna` network built from sequences. A `tna` model or a `group_tna`
+#'   (package tna) is first rebuilt as a network from its own sequences (see
+#'   [as_netobject()]). A network without sequence data raises an error; in a
+#'   `netobject_group` or `mcml`, groups without it are left out. For the
+#'   `print()` and `plot()` methods of the result: the `state_freq` object; for
+#'   the `print()` methods of a per-panel figure: an object of class
+#'   `nestimate_facet_plot` or `nestimate_facet_list`.
+#' @param style The chart. `"marimekko"` (default) draws treemaps, or the
+#'   cluster marimekko for an `mcml` (see Description); `"bars"` draws
+#'   horizontal bars, the most frequent state on top when `sort_states =
+#'   "frequency"`, with one panel per group.
+#' @param metric For `style = "bars"`: what the bar length shows,
+#'   `"prop"` (default), the share within the group, or `"freq"`, the
+#'   count. Treemap and marimekko areas always show the share within the
+#'   group.
+#' @param label The text printed on each tile or bar, on one line:
+#'   `"prop"` (default) the share, as in `"66.0%"`; `"freq"` the count, as
+#'   in `"1,234"`; `"both"` the two, `"1,234 (66.0%)"`; `"state"` the state
+#'   name; `"all"` the name and share, `"Average (66.0%)"`; `"none"` no
+#'   text.
+#' @param legend Where the colour legend goes: `"bottom"`, `"top"`,
+#'   `"right"`, `"left"`, `"none"` or `"per_facet"`. `"auto"` (default)
+#'   resolves to `"none"` for bars, whose axis names the states, to
+#'   `"per_facet"` for `htna` and `mcml` treemaps, and to `"bottom"`
+#'   otherwise. `"per_facet"` draws each group as its own treemap with its
+#'   own legend (on the right with up to two panels, at the bottom with
+#'   more), and its colours restart in every panel; it falls back to
+#'   `"bottom"` when every group has the same states, and to a legend on
+#'   the right for bars. It returns a combined figure or a list of plots,
+#'   as `combine` sets.
+#' @param legend_dir The direction of the legend's keys: `"auto"`
+#'   (default) lays them out horizontally for a legend on top or bottom and
+#'   vertically on the left or right; `"horizontal"` and `"vertical"`
+#'   force one.
+#' @param legend_frame `"none"` (default) draws the legend unframed;
+#'   `"border"` draws a thin grey rectangle around it.
+#' @param sort_states The order of the states in the legend, the tiles and
+#'   the bars: `"frequency"` (default), the most frequent first;
+#'   `"alpha"`, alphabetical; or `"none"`, the order of the table.
+#' @param state_colors Fill colours for the states, overriding the palette
+#'   attached to `x` with [set_state_colors()] for this chart: an unnamed
+#'   vector in state order (at least one per state) or a named lookup such
+#'   as `c(plan = "#0072B2")` that overrides only the states named. Default
+#'   `NULL`: the attached palette, or else Okabe-Ito, as every figure of `x`
+#'   draws them.
+#' @param colors Deprecated name of `state_colors`; it still works, with a
+#'   warning of class `nestimate_deprecated`.
+#' @param label_size The size of the tile and bar labels; with
+#'   \pkg{ggfittext} installed, the largest size, as labels shrink to fit
+#'   their tiles. Default `3.5`.
+#' @param abbreviate Whether to shorten the state names with
+#'   [base::abbreviate()], which drops lower-case vowels and then letters
+#'   from the end until a name fits, keeping the names distinct. `FALSE`
+#'   (default) keeps the full names; `TRUE` shortens them to at least three
+#'   characters; a positive whole number sets that minimum length. It
+#'   applies to the labels, the legend and the returned table.
+#' @param include_macro For an `mcml`: whether to add a `"macro"` group in
+#'   front, holding the state counts over all clusters. Default `FALSE`.
+#'   Ignored for the other classes.
+#' @param combine With per-panel legends: `"auto"` (default) combines up
+#'   to three panels into one figure and returns a list of plots, one per
+#'   panel, for four or more, which knitr draws as separate figures at the
+#'   chunk's size. `TRUE` always combines them; `FALSE` always returns the
+#'   list. A combined figure, whether from `TRUE` or from `"auto"` with up
+#'   to three panels, needs \pkg{gridExtra} and raises an error without
+#'   it; `FALSE` does not.
+#' @param node_groups A named character vector that maps states to broader
+#'   groups, such as `c(plan = "Regulation", monitor = "Regulation")`. The
+#'   chart is then drawn and coloured by these groups, states not named
+#'   keeping their own name; the returned table keeps one row per state.
+#'   Default `NULL`.
+#' @param ncol For a combined figure with per-panel legends: the number of
+#'   columns. Default `NULL`: one column per panel with up to two panels,
+#'   two columns with more.
+#' @param ... Not used: the `netobject`, `netobject_group` and `htna`
+#'   methods ignore an argument they do not take with a warning of class
+#'   `nestimate_ignored_argument`; the `mcml` method raises an error for
+#'   it. For the `print()` and `plot()` methods of the result:
 #'   ignored.
 #'
-#' @return A \code{state_freq} object: a list with the rendered \code{$plot}
-#'   (a \code{ggplot}; a \code{gtable} or a list of ggplots under
-#'   \code{legend = "per_facet"}, per \code{combine}), the tidy \code{$table} (a
-#'   \code{data.frame} with columns \code{group}, \code{state}, \code{count},
-#'   \code{proportion}, one row per (group, state) cell), and the call's
-#'   \code{$style}, \code{$metric}, \code{$source_class}. The class supports
-#'   \code{print()} (prints the tidy table and draws the chart),
-#'   \code{plot()} (draws the chart alone), and \code{as.data.frame()}
-#'   (returns the tidy table) -- see the section below.
+#' @return A `state_freq` object. Printing it shows the event totals per
+#'   group and the share of each state within its group, then draws the
+#'   chart; `plot()` draws the chart alone. [state_distribution()] of the
+#'   result returns the table as drawn, one row per group and state;
+#'   [state_distribution()] of the network gives
+#'   the same counts, with the full state names and, for
+#'   an `mcml`, without the macro group unless `include_macro = TRUE`.
+#'   The object holds the chart (a
+#'   `ggplot`; with per-panel legends either a combined figure, a `gtable`
+#'   of class `nestimate_facet_plot`, or a list of `ggplot`s of class
+#'   `nestimate_facet_list`), the table (one row per group and state, with columns `group`,
+#'   `state`, `count` and `proportion`, the share within the group), and
+#'   the `style`, `metric` and source class of the call. The `print()`
+#'   methods return their input invisibly, `plot()` returns `NULL`
+#'   invisibly. Any other class raises an error, a tna model included;
+#'   draw a tna model with `tna::plot_frequencies()`.
 #'
 #' @examples
 #' if (requireNamespace("ggplot2", quietly = TRUE)) {
@@ -1982,7 +2556,7 @@ knit_print.nestimate_facet_list <- function(x, ...) {
 #'   res <- plot_state_frequencies(nw)
 #'   print(res)            # tidy frequency table in the console
 #'   plot(res)             # ggplot chart
-#'   head(as.data.frame(res))
+#'   head(state_distribution(res))
 #' }
 #' @order 1
 #' @export
@@ -2008,12 +2582,14 @@ plot_state_frequencies.netobject <- function(x,
                                               combine = "auto",
                                               ncol = NULL,
                                               node_groups = NULL,
+                                              state_colors = NULL,
                                               ...) {
+  state_colors <- .colors_alias(state_colors, colors)
   .plot_state_frequencies_impl(
     x, source_class = "netobject", hierarchical = FALSE,
     style = style, metric = metric, label = label, legend = legend,
     legend_dir = legend_dir, legend_frame = legend_frame,
-    sort_states = sort_states, colors = colors, label_size = label_size,
+    sort_states = sort_states, colors = state_colors, label_size = label_size,
     abbreviate = abbreviate, include_macro = include_macro,
     combine = combine, ncol = ncol, node_groups = node_groups, ...)
 }
@@ -2035,12 +2611,14 @@ plot_state_frequencies.htna <- function(x,
                                          combine = "auto",
                                          ncol = NULL,
                                          node_groups = NULL,
+                                         state_colors = NULL,
                                          ...) {
+  state_colors <- .colors_alias(state_colors, colors)
   .plot_state_frequencies_impl(
     x, source_class = "htna", hierarchical = FALSE,
     style = style, metric = metric, label = label, legend = legend,
     legend_dir = legend_dir, legend_frame = legend_frame,
-    sort_states = sort_states, colors = colors, label_size = label_size,
+    sort_states = sort_states, colors = state_colors, label_size = label_size,
     abbreviate = abbreviate, include_macro = include_macro,
     combine = combine, ncol = ncol, node_groups = node_groups, ...)
 }
@@ -2062,13 +2640,15 @@ plot_state_frequencies.mcml <- function(x,
                                          combine = "auto",
                                          ncol = NULL,
                                          node_groups = NULL,
+                                         state_colors = NULL,
                                          ...) {
   .plot_state_freq_check_unused_dots("plot_state_frequencies.mcml", ...)
+  state_colors <- .colors_alias(state_colors, colors)
   .plot_state_frequencies_impl(
     x, source_class = "mcml", hierarchical = TRUE,
     style = style, metric = metric, label = label, legend = legend,
     legend_dir = legend_dir, legend_frame = legend_frame,
-    sort_states = sort_states, colors = colors, label_size = label_size,
+    sort_states = sort_states, colors = state_colors, label_size = label_size,
     abbreviate = abbreviate, include_macro = include_macro,
     combine = combine, ncol = ncol, node_groups = node_groups, ...)
 }
@@ -2090,12 +2670,14 @@ plot_state_frequencies.netobject_group <- function(x,
                                                     combine = "auto",
                                                     ncol = NULL,
                                                     node_groups = NULL,
-                                                          ...) {
+                                                          state_colors = NULL,
+                                                    ...) {
+  state_colors <- .colors_alias(state_colors, colors)
   .plot_state_frequencies_impl(
     x, source_class = "netobject_group", hierarchical = FALSE,
     style = style, metric = metric, label = label, legend = legend,
     legend_dir = legend_dir, legend_frame = legend_frame,
-    sort_states = sort_states, colors = colors, label_size = label_size,
+    sort_states = sort_states, colors = state_colors, label_size = label_size,
     abbreviate = abbreviate, include_macro = include_macro,
     combine = combine, ncol = ncol, node_groups = node_groups, ...)
 }
@@ -2103,11 +2685,20 @@ plot_state_frequencies.netobject_group <- function(x,
 #' @export
 #' @rdname plot_state_frequencies
 plot_state_frequencies.default <- function(x, ...) {
+  # a tna model, a group_tna or a bare cograph_network: convert, dispatch again
+  if (.is_foreign_network(x)) {
+    x <- .native_network(x, "plot_state_frequencies()", need_data = TRUE)
+    return(plot_state_frequencies(x, ...))
+  }
   cls <- paste(class(x), collapse = "/")
-  stop("plot_state_frequencies(): no method for class '", cls, "'.\n",
-       "Supported: netobject, netobject_group, mcml, htna.\n",
-       "For tna objects, use tna::plot_frequencies(x).",
-       call. = FALSE)
+  stop(errorCondition(
+    paste0(
+      "plot_state_frequencies(): no method for class '",
+      cls,
+      "'.\n",
+      "Supported: netobject, netobject_group, mcml, htna.\n",
+      "For tna objects, use tna::plot_frequencies(x)."),
+    class = "nestimate_bad_input", call = NULL))
 }
 
 
@@ -2148,7 +2739,9 @@ plot_state_frequencies.default <- function(x, ...) {
   sort_states  <- match.arg(sort_states)
   # A palette attached with set_state_colors() is the object's own default;
   # an explicit `colors` still wins for this one figure.
-  colors       <- colors %||% .stored_state_colors(x)
+  colors       <- .with_override(x, colors)
+  # Nothing below reads `...` (the mcml method has already refused it).
+  .warn_ignored_dots("plot_state_frequencies()", ...)
 
   if (identical(legend, "auto")) {
     legend <- if (style == "bars") {
@@ -2167,6 +2760,11 @@ plot_state_frequencies.default <- function(x, ...) {
   }
 
   freq_df <- .abbreviate_states(freq_df, abbreviate)
+  abbreviations <- attr(freq_df, "abbreviations")
+  if (!is.null(abbreviations) && .is_named_colors(colors)) {
+    hit <- names(colors) %in% names(abbreviations)
+    names(colors)[hit] <- unname(abbreviations[names(colors)[hit]])
+  }
 
   # Demote per_facet to a shared bottom legend when every group has the
   # same state vocabulary -- repeating the same legend in every panel is
@@ -2203,13 +2801,18 @@ plot_state_frequencies.default <- function(x, ...) {
 .abbreviate_states <- function(freq_df, abbreviate) {
   if (isFALSE(abbreviate) || is.null(abbreviate)) return(freq_df)
   minlen <- if (isTRUE(abbreviate)) 3L else as.integer(abbreviate[[1L]])
-  stopifnot(minlen >= 1L)
-  short <- abbreviate(as.character(freq_df$state), minlength = minlen)
+  .assert(minlen >= 1L)
+  full <- as.character(freq_df$state)
+  short <- abbreviate(full, minlength = minlen)
   freq_df$state <- unname(short)
   agg <- aggregate(count ~ group + state, data = freq_df, FUN = sum)
   totals <- ave(agg$count, agg$group, FUN = sum)
   agg$proportion <- agg$count / totals
-  agg[, c("group", "state", "count", "proportion")]
+  out <- agg[, c("group", "state", "count", "proportion")]
+  # full name -> abbreviation, so a palette keyed by the states follows them
+  first <- !duplicated(full)
+  attr(out, "abbreviations") <- stats::setNames(unname(short)[first], full[first])
+  out
 }
 
 
@@ -2222,7 +2825,7 @@ plot_state_frequencies.default <- function(x, ...) {
 # .abbreviate_states. `NULL` (default) is a no-op.
 .collapse_states_to_groups <- function(freq_df, node_groups) {
   if (is.null(node_groups)) return(freq_df)
-  stopifnot(is.character(node_groups), length(node_groups) >= 1L,
+  .assert(is.character(node_groups), length(node_groups) >= 1L,
             !is.null(names(node_groups)))
   lookup <- node_groups
   s <- as.character(freq_df$state)
@@ -2239,31 +2842,38 @@ plot_state_frequencies.default <- function(x, ...) {
 # state_distribution(): public tidy frequency extractor
 # ------------------------------------------------------------------------------
 
-#' Per-Class State Distribution as a Tidy Data Frame
+#' Tabulate the state distribution of each group
 #'
-#' Returns a tidy \code{data.frame(group, state, count, proportion)} with one
-#' row per (group, state) cell. Companion to \code{\link{state_frequencies}}
-#' (which counts unique states in raw sequence input);
-#' \code{state_distribution()} pulls the same shape of frame from a fitted
-#' Nestimate object so analyses don't have to reach for the underlying
-#' \code{$data} slot directly.
+#' @description
+#' `state_distribution()` counts how often each state occurs in the
+#' sequences behind a network and returns one row per group and state,
+#' with the count and the share within the group. The groups follow the
+#' class: a single `netobject` is one group, `"all"`, unless it carries node
+#' groups, which then form the groups (states in none are `"(ungrouped)"`);
+#' an `htna` network has one group per actor; a `netobject_group` one per
+#' network, named as in the group (or `"Group 1"`, `"Group 2"`, ...); an
+#' `mcml` one per cluster, with the node labels it was given in place of
+#' the raw codes. Missing and empty cells are not counted.
 #'
-#' Used internally by \code{\link{plot_state_frequencies}} as the data layer
-#' behind every chart, and surfaced as the \code{$table} slot of the
-#' returned \code{state_freq} object.
+#' This is the table that [plot_state_frequencies()] draws. To count the states of raw sequence data, use [state_frequencies()] instead.
 #'
-#' @param x A \code{netobject}, \code{netobject_group}, \code{mcml}, or
-#'   \code{htna} object.
-#' @param include_macro For \code{mcml}: when \code{TRUE}, prepend a
-#'   \code{group = "macro"} block aggregating across clusters. Ignored for
-#'   the other classes.
-#' @param ... Currently unused.
+#' @param x A `netobject`, `netobject_group`, `mcml` or `htna` network built
+#'   from sequences, or the `state_freq` result of [plot_state_frequencies()],
+#'   whose table is returned as drawn. A `tna` model or a `group_tna` (package
+#'   tna) is first rebuilt as a network from its own sequences (see
+#'   [as_netobject()]). A network without sequence data raises an error; in a
+#'   `netobject_group` or `mcml`, groups without it are left out, and an error
+#'   is raised only when none has any. Other classes raise an error.
+#' @param include_macro For an `mcml`: whether to add a `"macro"` group in
+#'   front, holding the state counts over all clusters. Default `FALSE`.
+#' @param ... Not used. The `mcml` method raises an error for any argument
+#'   it does not take; the other methods ignore it.
 #'
-#' @return A \code{data.frame} with one row per (group, state) cell and
-#'   columns \code{group} (character), \code{state} (character),
-#'   \code{count} (integer), and \code{proportion} (numeric, within-group
-#'   share). A single ungrouped network yields a single group labelled
-#'   \code{"all"}.
+#' @return A data frame with one row per group and state and the columns
+#'   `group` (character), `state` (character), `count` (integer) and
+#'   `proportion` (the state's share of its group's events). Within a group
+#'   the rows run from the most to the least frequent state; the `"macro"`
+#'   group is in alphabetical order.
 #' @export
 #' @examples
 #' data(group_regulation_long, package = "Nestimate")
@@ -2295,12 +2905,14 @@ state_distribution.mcml <- function(x, include_macro = FALSE, ...) {
   }
   dot_names <- names(dots)
   dot_names[!nzchar(dot_names)] <- paste0("..", which(!nzchar(dot_names)))
-  stop(
-    method, "() got unsupported argument",
-    if (length(dots) == 1L) ": " else "s: ",
-    paste(dot_names, collapse = ", "),
-    call. = FALSE
-  )
+  stop(errorCondition(
+    paste0(
+      method, "() got unsupported argument",
+      if (length(dots) == 1L) ": " else "s: ",
+      paste(dot_names, collapse = ", ")
+    ),
+    class = "nestimate_bad_input", call = NULL
+  ))
 }
 
 #' @export
@@ -2311,11 +2923,23 @@ state_distribution.netobject_group <- function(x, ...) {
 
 #' @export
 #' @rdname state_distribution
+state_distribution.state_freq <- function(x, ...) x$table
+
+#' @export
+#' @rdname state_distribution
 state_distribution.default <- function(x, ...) {
+  # a tna model, a group_tna or a bare cograph_network: convert, dispatch again
+  if (.is_foreign_network(x)) {
+    return(state_distribution(.native_network(x, "state_distribution()", need_data = TRUE), ...))
+  }
   cls <- paste(class(x), collapse = "/")
-  stop("state_distribution(): no method for class '", cls, "'.\n",
-       "Supported: netobject, netobject_group, mcml, htna.",
-       call. = FALSE)
+  stop(errorCondition(
+    paste0(
+      "state_distribution(): no method for class '",
+      cls,
+      "'.\n",
+      "Supported: netobject, netobject_group, mcml, htna."),
+    class = "nestimate_bad_input", call = NULL))
 }
 
 
@@ -2336,23 +2960,15 @@ state_distribution.default <- function(x, ...) {
 }
 
 #' @section The state_freq object:
-#' \code{plot_state_frequencies()} returns a \code{state_freq} object holding
-#' both the rendered chart and the tidy frequency table. \code{print()} shows
-#' the table in the console \emph{and} draws the chart on the active graphics
-#' device, \code{plot()} draws the chart alone, and \code{as.data.frame()}
-#' returns the tidy table for downstream piping.
+#' In a knitr document, printing the object puts the table in the text and
+#' the chart in a figure of the chunk's size; a list of per-panel plots
+#' gives one figure per panel.
 #'
-#' @param digits Number of decimal places for proportion / share columns.
-#'   Default 1.
-#' @param max_states Cap on rows shown per group in the per-state table
-#'   (default 20); the surplus is folded into a single \code{"(+k more)"}
-#'   row. The full, uncapped table is returned by
-#'   \code{as.data.frame(x)}.
-#' @return \code{print()} returns \code{x} invisibly (after printing the
-#'   table and drawing the chart); \code{plot()} returns \code{invisible(NULL)}
-#'   after drawing; \code{as.data.frame()} returns the tidy
-#'   \code{data.frame}, one row per (group, state) cell with columns
-#'   \code{group}, \code{state}, \code{count}, \code{proportion}.
+#' @param digits For `print()` of the result: decimal places of the
+#'   percentages. Default `1`.
+#' @param max_states For `print()` of the result: the most states shown
+#'   per group (default `20`); the rest are folded into one `"(+k more)"`
+#'   row. [state_distribution()] gives the full table.
 #' @name state_freq
 #' @rdname plot_state_frequencies
 NULL
@@ -2441,8 +3057,10 @@ plot.state_freq <- function(x, ...) {
   invisible(NULL)
 }
 
-#' @rdname plot_state_frequencies
+# Kept so that code written against earlier versions still runs; the
+# documented verb is state_distribution().
 #' @export
+#' @noRd
 as.data.frame.state_freq <- function(x, ...) x$table
 
 
@@ -2477,7 +3095,8 @@ knit_print.state_freq <- function(x, options = list(), ...) {
                           combine = TRUE, ncol = NULL,
                           node_groups = NULL) {
   if (nrow(freq_df) == 0L) {
-    stop("No state observations available to plot.", call. = FALSE)
+    stop(errorCondition("No state observations available to plot.",
+                        class = "nestimate_bad_input", call = NULL))
   }
 
   # node_groups: collapse the per-state fill onto the semantic groups
@@ -2528,4 +3147,15 @@ knit_print.state_freq <- function(x, options = list(), ...) {
                           label, label_size,
                           legend, legend_dir, legend_frame))
   }
+}
+
+
+# `colors` was the name of `state_colors` in plot_state_frequencies(); it keeps
+# working, with a warning, and `state_colors` wins when both are given.
+.colors_alias <- function(state_colors, colors) {
+  if (is.null(colors)) return(state_colors)
+  warning(warningCondition(
+    "`colors` is deprecated; use `state_colors`, the name every figure uses.",
+    class = "nestimate_deprecated"))
+  state_colors %||% colors
 }

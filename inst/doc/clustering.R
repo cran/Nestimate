@@ -2,170 +2,106 @@
 knitr::opts_chunk$set(
   collapse = TRUE,
   comment = "#>",
-  fig.width = 7,
-  fig.height = 5,
+  fig.width = 9,
+  fig.height = 4.5,
+  out.width = "100%",
   fig.alt = "Visualization"
 )
+has_cograph <- requireNamespace("cograph", quietly = TRUE)
 
 ## ----data---------------------------------------------------------------------
-library(cograph)
 library(Nestimate)
-data("human_long")
-head(human_long)
+net <- build_network(human_long, method = "tna", action = "cluster",
+                     actor = "session_id", time = "order_in_session")
 
-## -----------------------------------------------------------------------------
-net <- build_network(human_long,
-                     method = "tna",
-                     action = "cluster",
-                     actor  = "session_id",
-                     time   = "timestamp")
+## ----hamming------------------------------------------------------------------
+clusters_hamming <- build_clusters(net, k = 3)
+clusters_hamming
 
-## ----cluster-basic------------------------------------------------------------
-clust <- build_clusters(net, k = 3)
+## ----hamming-length-----------------------------------------------------------
+set.seed(2026)
+sequence_metrics(build_network(clusters_hamming), indices = "valid_n")
 
-clust
+## ----choice-k-----------------------------------------------------------------
+choice_k <- cluster_choice(net, k = 2:4, method = c("pam", "ward.D2",
+                                                    "average"))
+choice_k
+plot(choice_k, type = "lines")
 
-## ----cluster-components-------------------------------------------------------
-# Cluster assignments (first 20 sessions)
-head(clust$assignments, 20)
+## ----choice-distance----------------------------------------------------------
+choice_distance <- cluster_choice(net, k = 2,
+                                  dissimilarity = c("hamming", "lv", "lcs",
+                                                    "qgram", "cosine",
+                                                    "jaccard"),
+                                  method = "pam")
+choice_distance
+plot(choice_distance, type = "bars", abbrev = TRUE)
 
-# Cluster sizes
-clust$sizes
+## ----choice-cosine------------------------------------------------------------
+choice_cosine <- cluster_choice(net, k = 2:4, dissimilarity = "cosine",
+                                method = c("pam", "ward.D2"))
+choice_cosine
+plot(choice_cosine, type = "tradeoff")
 
-# Silhouette score (clustering quality: higher is better)
-clust$silhouette
+## ----clusters-----------------------------------------------------------------
+clusters <- build_clusters(net, k = 2, dissimilarity = "cosine")
+clusters
 
-## ----cluster-plot, fig.alt = "Silhouette plot showing cluster quality"--------
-plot(clust, type = "silhouette")
+## ----diagnostics--------------------------------------------------------------
+diagnostics <- cluster_diagnostics(clusters)
+diagnostics
+plot(diagnostics, type = "silhouette")
 
-## ----cluster-mds, fig.alt = "MDS plot showing cluster separation"-------------
-plot(clust, type = "mds")
+## ----mds, fig.height = 5------------------------------------------------------
+plot(clusters, type = "mds")
 
-## ----cluster-metrics----------------------------------------------------------
-# Levenshtein distance (allows insertions/deletions)
-clust_lv <- build_clusters(net, k = 3, dissimilarity = "lv")
-clust_lv$silhouette
+## ----clusters-index, fig.height = 5-------------------------------------------
+sequence_plot(clusters, type = "index", ncol = 2, nrow = 1, trim = 0.9)
 
-# Longest common subsequence
-clust_lcs <- build_clusters(net, k = 3, dissimilarity = "lcs")
-clust_lcs$silhouette
+## ----clusters-distribution----------------------------------------------------
+sequence_plot(clusters, type = "distribution", ncol = 2, nrow = 1,
+              trim = 0.9)
 
-## ----cluster-weighted---------------------------------------------------------
-# Emphasize earlier positions (higher lambda = faster decay)
-clust_weighted <- build_clusters(net, 
-                               k = 3,
-                               dissimilarity = "hamming",
-                               weighted = TRUE,
-                               lambda = 0.5)
-clust_weighted$silhouette
+## ----clusters-indices---------------------------------------------------------
+set.seed(2026)
+sequence_metrics(build_network(clusters),
+                 indices = c("valid_n", "transition_rate",
+                             "longitudinal_entropy", "dominant_proportion"))
 
-## ----cluster-methods----------------------------------------------------------
-# Ward's method (minimizes within-cluster variance)
-clust_ward <- build_clusters(net, k = 3, method = "ward.D2")
-clust_ward$silhouette
+## ----mmm-choice---------------------------------------------------------------
+mixture_choice <- compare_mmm(net, k = 2:5, seed = 2026)
+mixture_choice
+plot(mixture_choice)
 
-# Complete linkage
-clust_complete <- build_clusters(net, k = 3, method = "complete")
-clust_complete$silhouette
-
-## ----choose-k-----------------------------------------------------------------
-ch <- cluster_choice(net, k = 2:4,
-                      method = c("pam", "ward.D2", "complete", "average"))
-ch
-
-## ----choose-k-plot, fig.alt = "Silhouette across k for each clustering method"----
-plot(ch, type = "lines")
-
-## ----choose-d-----------------------------------------------------------------
-ch_d <- cluster_choice(net, k = 2,
-                        dissimilarity = c("hamming", "lv", "lcs"),
-                        method = "ward.D2")
-ch_d
-
-## ----choose-d-plot, fig.alt = "Silhouette per dissimilarity at k = 2"---------
-plot(ch_d, type = "bars", abbrev = TRUE)
-
-## ----choose-tradeoff, fig.alt = "Quality vs cluster-size balance"-------------
-plot(ch_d, type = "tradeoff", abbrev = TRUE)
-
-## -----------------------------------------------------------------------------
-clust <- build_clusters(net, k = 2, method = "ward.D2", seed = 42)
-summary(clust)
-
-## ----cluster-diagnostics------------------------------------------------------
-diag <- cluster_diagnostics(clust)
-diag
-
-## ----cluster-diagnostics-plot, fig.alt = "Per-observation silhouette by cluster"----
-plot(diag, type = "silhouette")
-
-## -----------------------------------------------------------------------------
-mmm_fit <- build_mmm(net, k = 2)
-summary(mmm_fit)
+## ----mmm----------------------------------------------------------------------
+mixture <- build_mmm(net, k = 2, seed = 2026)
+mixture
 
 ## ----mmm-diagnostics----------------------------------------------------------
-diag_mmm <- cluster_diagnostics(mmm_fit)
-diag_mmm
+mixture_diagnostics <- cluster_diagnostics(mixture)
+mixture_diagnostics
+plot(mixture_diagnostics, type = "posterior")
 
-## ----mmm-diagnostics-plot, fig.alt = "Posterior certainty per MMM cluster"----
-plot(diag_mmm, type = "posterior")
+## ----mmm-sequences, fig.height = 5--------------------------------------------
+sequence_plot(mixture, type = "index", ncol = 2, nrow = 1, trim = 0.9)
 
-## ----cluster-networks---------------------------------------------------------
-clust <- build_clusters(net, k = 2, method = "ward.D2")
-cluster_net <- build_network(clust)
-cluster_net
+## ----networks-build-----------------------------------------------------------
+cluster_networks <- build_network(clusters)
+cluster_networks
 
-## ----cluster-networks-plot, fig.alt = "Per-cluster transition networks"-------
-plot(cluster_net)
+## ----networks-plot, eval = has_cograph, fig.height = 5------------------------
+plot(cluster_networks)
 
-## ----cluster-network-shortcut-------------------------------------------------
-## `cograph::cluster_network()` also exists with a different signature
-## (matrix aggregation); qualify with `Nestimate::` to avoid masking.
-grp_dist <- Nestimate::cluster_network(net, k = 2, cluster_by = "ward.D2")
-grp_dist
+## ----networks-shortcut--------------------------------------------------------
+one_call <- cluster_network(net, k = 2, cluster_by = "pam",
+                            dissimilarity = "cosine")
+one_call
+cluster_diagnostics(one_call)
 
-## ----cluster-mmm--------------------------------------------------------------
-fit_mmm <- cluster_mmm(net, k = 2)
-grp_mmm <- build_network(fit_mmm)
-grp_mmm
+## ----networks-mmm-------------------------------------------------------------
+build_network(mixture)
 
-## -----------------------------------------------------------------------------
-cluster_diagnostics(grp_dist)
-cluster_diagnostics(fit_mmm)
-
-## -----------------------------------------------------------------------------
-grp_dist[["Cluster 1"]]
-
-## -----------------------------------------------------------------------------
-comparison <- permutation(grp_dist, iter = 100)
-
-## ----workflow, eval = FALSE---------------------------------------------------
-# # 1. Build the network from long-format data
-# net <- build_network(human_long, method = "tna",
-#                      actor = "session_id",
-#                      action = "cluster",
-#                      time   = "timestamp")
-# 
-# # 2. Sweep the parameter space
-# ch <- cluster_choice(net, k = 2:5,
-#                      dissimilarity = c("hamming", "lcs", "cosine"),
-#                      method = c("pam", "ward.D2"))
-# plot(ch, type = "facet", abbrev = TRUE)
-# 
-# # 3. Pick a configuration and fit
-# clust <- build_clusters(net, k = 2,
-#                          dissimilarity = "hamming",
-#                          method = "ward.D2")
-# 
-# # 4. Validate
-# diag <- cluster_diagnostics(clust)
-# diag
-# plot(diag, type = "silhouette")
-# 
-# # 5. Build per-cluster networks
-# grp <- build_network(clust)
-# 
-# # 6. Optional: model-based second opinion
-# mmm <- build_mmm(net, k = 2)
-# plot(cluster_diagnostics(mmm), type = "posterior")
+## ----comparison---------------------------------------------------------------
+set.seed(2026)
+permutation(cluster_networks, iter = 1000)
 

@@ -7,9 +7,11 @@
 #' @rdname build_network
 #' @export
 summary.netobject <- function(object, ...) {
-  stopifnot(inherits(object, "netobject") || inherits(object, "cograph_network"))
+  .assert("`object` must be a netobject or cograph_network" =
+            inherits(object, "netobject") || inherits(object, "cograph_network"))
   W <- object$weights
-  stopifnot(is.matrix(W), nrow(W) == ncol(W))
+  .assert("`object$weights` must be a square matrix" =
+            is.matrix(W) && nrow(W) == ncol(W))
   directed <- isTRUE(object$directed)
 
   .summary_metrics_from_weights(W, directed)
@@ -17,9 +19,13 @@ summary.netobject <- function(object, ...) {
 
 #' @rdname build_network
 #' @export
-summary.netobject_group <- function(object, combined = TRUE, ...) {
-  stopifnot(inherits(object, "netobject_group"))
-  stopifnot(is.logical(combined), length(combined) == 1L)
+summary.netobject_group <- function(object, combined = TRUE,
+                                    format = c("long", "wide"), ...) {
+  .assert("`object` must be a netobject_group" =
+            inherits(object, "netobject_group"),
+          "`combined` must be TRUE or FALSE" =
+            is.logical(combined) && length(combined) == 1L && !is.na(combined))
+  format <- match.arg(format)
 
   per_group <- lapply(object, summary)
 
@@ -31,27 +37,38 @@ summary.netobject_group <- function(object, combined = TRUE, ...) {
   metric <- per_group[[1L]]$metric
   values <- vapply(per_group, function(s) s$value,
                    numeric(length(metric)))
-  out <- data.frame(metric = metric, values, check.names = FALSE,
-                    stringsAsFactors = FALSE)
-  names(out)[-1L] <- names(per_group)
+  values <- matrix(values, nrow = length(metric))
+  groups <- names(per_group)
+  out <- if (identical(format, "wide")) {
+    wide <- data.frame(metric = metric, values, check.names = FALSE,
+                       stringsAsFactors = FALSE)
+    names(wide)[-1L] <- groups
+    wide
+  } else {
+    # one row per metric and group, metrics in their order
+    data.frame(metric = rep(metric, each = length(groups)),
+               group = rep(groups, times = length(metric)),
+               value = as.vector(t(values)), stringsAsFactors = FALSE)
+  }
   structure(out, class = c("summary.netobject_group", "data.frame"),
-            combined = TRUE)
+            combined = TRUE, format = format, groups = groups)
 }
 
 
 # ---- Internal: compute the 13 metrics from a weight matrix ----
 
 .summary_metrics_from_weights <- function(W, directed) {
-  # Diagonal is preserved as estimated. tna's `summary.tna()` counts edges
-  # via `sum(weights > 0)` without diagonal exclusion, computes density via
-  # igraph's `edge_density` (which uses the same edge total), and labels
-  # in/out strength following the assignment used in tna (`in_strength <-
-  # igraph::strength(g, mode = "out")` and the symmetric swap), so the
-  # values reported under "In-Strength" come from row sums and the values
-  # reported under "Out-Strength" come from column sums.
+  # Diagonal is preserved as estimated: self-loops count as edges, as in
+  # igraph's `edge_density` and tna's `summary.tna()`. An edge is any non-zero
+  # weight, so signed networks keep their negative edges, and an undirected
+  # edge is counted once (upper triangle), in line with `$n_edges`.
   n <- nrow(W)
-  pos <- W > 0
-  edge_count <- sum(pos)
+  present <- W != 0
+  edge_count <- if (directed) {
+    sum(present)
+  } else {
+    sum(present[upper.tri(present, diag = TRUE)])
+  }
 
   density <- if (n > 1L) {
     if (directed) edge_count / (n * (n - 1))
@@ -59,7 +76,8 @@ summary.netobject_group <- function(object, combined = TRUE, ...) {
   } else 0
   density <- min(density, 1)
 
-  D <- .floyd_warshall_sp(W, invert = FALSE)$D
+  # Shortest paths need non-negative costs: a signed edge costs its magnitude.
+  D <- .floyd_warshall_sp(abs(W), invert = FALSE)$D
   finite_off <- is.finite(D) & D > 0
   mean_distance <- if (any(finite_off)) mean(D[finite_off]) else NaN
 
@@ -76,21 +94,22 @@ summary.netobject_group <- function(object, combined = TRUE, ...) {
   out_degree_nl <- rowSums(W_no_loops != 0)
   in_degree_nl  <- colSums(W_no_loops != 0)
 
-  # Mirror tna's labelling: row sums are reported as In-Strength,
-  # column sums as Out-Strength.
-  out_strength <- col_strength
-  in_strength  <- row_strength
+  # Rows are sources: out-strength is the row sum, in-strength the column
+  # sum (their means are equal by construction; the SDs are not). Until
+  # 1.0.5 the two were swapped, as in tna before 1.5.4.
+  out_strength <- row_strength
+  in_strength  <- col_strength
 
   cent_out <- .freeman_degree_centralization(out_degree_nl, n, directed)
   cent_in  <- .freeman_degree_centralization(in_degree_nl,  n, directed)
 
   # igraph's default `reciprocity()` excludes self-loops, so we measure
   # mutual-edge fraction over off-diagonal positions only.
-  pos_off <- pos
-  diag(pos_off) <- FALSE
-  reciprocity <- if (directed && any(pos_off)) {
-    mutual <- pos_off & t(pos_off)
-    sum(mutual) / sum(pos_off)
+  present_off <- present
+  diag(present_off) <- FALSE
+  reciprocity <- if (directed && any(present_off)) {
+    mutual <- present_off & t(present_off)
+    sum(mutual) / sum(present_off)
   } else if (!directed) {
     1
   } else {
@@ -147,7 +166,6 @@ summary.netobject_group <- function(object, combined = TRUE, ...) {
 # ---- print methods ----
 
 #' @rdname build_network
-#' @return In \code{print.summary.netobject()}: \code{x}, invisibly.
 #' @export
 print.summary.netobject <- function(x, ...) {
   cat("Network metrics:\n")
@@ -169,19 +187,38 @@ print.summary.netobject <- function(x, ...) {
 }
 
 #' @rdname build_network
-#' @return In \code{print.summary.netobject_group()}: \code{x}, invisibly.
+#' @param i,j For `[` on a grouped summary: rows and columns, as for a data
+#'   frame. A subset is a plain data frame.
+#' @export
+`[.summary.netobject_group` <- function(x, i, j, ...) {
+  out <- NextMethod()
+  if (is.data.frame(out)) .plain_df(out) else out
+}
+
+#' @rdname build_network
 #' @export
 print.summary.netobject_group <- function(x, ...) {
   if (isFALSE(attr(x, "combined"))) {
-    for (nm in names(x)) {
+    invisible(lapply(names(x), function(nm) {
       cat("Group:", nm, "\n")
       print(x[[nm]])
       cat("\n")
-    }
+    }))
     return(invisible(x))
   }
   cat("Network metrics by group:\n")
-  out <- x
+  out <- .plain_df(x)
+  if (identical(attr(x, "format", exact = TRUE), "long")) {
+    # display only: laid out metric by group for reading; the object is long
+    # by position: a group named "" or a repeated name cannot index a column
+    groups <- attr(x, "groups", exact = TRUE)
+    metric <- unique(out$metric)
+    values <- matrix(out$value, nrow = length(metric), byrow = TRUE)
+    grid <- data.frame(metric = metric, values, check.names = FALSE,
+                       stringsAsFactors = FALSE)
+    names(grid) <- c("metric", groups)
+    out <- grid
+  }
   numeric_cols <- vapply(out, is.numeric, logical(1L))
   out[numeric_cols] <- lapply(out[numeric_cols],
                               function(v) .format_metric_values(out$metric, v))

@@ -23,7 +23,8 @@ test_that("Codex P2 #2: mosaic uses the estimator's stored frequency_matrix", {
   d <- data.frame(id = rep(1:12, each = 6), t = rep(1:6, 12),
                   s = sample(c("A", "B", "C"), 72, TRUE),
                   stringsAsFactors = FALSE)
-  rn <- build_network(d, method = "relative", id = "id", time = "t")
+  rn <- build_network(d, method = "relative", actor = "id", action = "s",
+                      time = "t")
   mc <- .mosaic_count_or_stop(rn)
   # The stored count construction is preferred over a naive raw recount, so
   # the mosaic agrees with the network instead of disagreeing / erroring.
@@ -35,7 +36,8 @@ test_that("Codex P2 #2: mosaic uses the estimator's stored frequency_matrix", {
 test_that("Codex P2 #3: build_hypa $order/$k report only built layers", {
   trajs <- list(c("A", "B", "C"), c("A", "B", "C"), c("C", "B", "D"),
                 c("A", "B", "D"), c("C", "B", "A"), c("A", "B", "C"))
-  h <- build_hypa(trajs, order = c(2L, 10L))   # order 10 builds no layer
+  expect_warning(h <- build_hypa(trajs, order = c(2L, 10L)),  # no layer at 10
+                 class = "nestimate_ignored_argument")
   expect_identical(as.integer(h$order), as.integer(names(h$by_order)))
   expect_identical(as.integer(h$k), as.integer(names(h$by_order)))
   expect_false(10L %in% h$order)

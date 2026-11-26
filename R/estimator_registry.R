@@ -4,23 +4,60 @@
 .estimator_registry <- new.env(parent = emptyenv())
 
 
-#' Register a Network Estimator
+#' Register a network estimator
 #'
 #' @description
-#' Register a custom or built-in network estimator function by name.
-#' Estimators registered here can be used by \code{\link{build_network}}
-#' via the \code{method} parameter.
+#' `register_estimator()` adds an estimator function to the registry that
+#' [build_network()] reads, so that `build_network(data, method = name)` calls
+#' it the way it calls a built-in method; the package registers its fifteen
+#' built-in methods with this function when it loads. A name already in the
+#' registry is replaced, built-ins included, without a message.
+#' [list_estimators()] shows what is
+#' registered and [remove_estimator()] takes
+#' an entry out.
 #'
-#' @param name Character. Unique name for the estimator (e.g. \code{"relative"},
-#'   \code{"glasso"}).
-#' @param fn Function. The estimator function. Must accept \code{data} as its
-#'   first argument and \code{...} for additional parameters. Must return a list
-#'   with at least: \code{matrix} (square numeric matrix), \code{nodes}
-#'   (character vector), \code{directed} (logical).
-#' @param description Character. Short description of the estimator.
-#' @param directed Logical. Whether the estimator produces directed networks.
+#' A name that [build_network()] maps to a different built-in method (an
+#' alias such as `"tna"` or `"ebicglasso"`) is resolved to that method before
+#' the registry is read, so an estimator registered under it is never called;
+#' pick a name that is not an alias.
 #'
-#' @return Invisible \code{NULL}.
+#' @details
+#' [build_network()] calls the function as `fn(data = data, ...)`, where `...`
+#' holds the `params` list, the further arguments given to [build_network()]
+#' and a `format` setting, which is why `fn` must accept `...`. When `actor`
+#' names a column of wide or association data (long data is prepared by
+#' [build_network()] itself) and `fn` has an `id_col` argument (or, failing
+#' that and for data that is not one-hot, an `id` argument), the actor
+#' column is passed under that name unless `params` already sets it. Scaling,
+#' thresholding and the edge list are then applied to the returned `matrix`,
+#' as for a built-in method.
+#'
+#' Besides `matrix`, `nodes` and `directed`, the returned list may hold
+#' `cleaned_data`, the data frame the network was estimated from, which
+#' [build_network()] splits into the network's `data` and `metadata` fields;
+#' any other named element is copied onto the `netobject`, replacing a field
+#' of the same name. A return value without `matrix`, `nodes` or `directed`
+#' makes [build_network()] stop with an error.
+#'
+#' @param name The name the estimator is called by, as `method` in
+#'   [build_network()]: a single non-empty string. A name already registered
+#'   is replaced. A method alias, such as `"tna"`, is stored with the warning `nestimate_alias_shadowed`: [build_network()] resolves an alias to its built-in method and never calls the registered function.
+#' @param fn The estimator function. Its first argument is `data`, and it
+#'   must accept `...`, because [build_network()] passes every setting by
+#'   name. It returns a list with `matrix` (the square numeric weight matrix),
+#'   `nodes` (the node names, in the matrix's order) and `directed` (`TRUE`
+#'   or `FALSE`); see *Details* for the optional elements.
+#' @param description A short description of the estimator, a single string,
+#'   shown by [list_estimators()].
+#' @param directed Whether the estimator produces directed networks, `TRUE`
+#'   or `FALSE`. [build_network()] reads it to decide whether `level` (the
+#'   multilevel decomposition) is allowed: a directed estimator refuses it.
+#'   The edges of the network follow the `directed` element `fn` returns,
+#'   but [bootstrap_network()] reads this registered flag to build its edge
+#'   tables, so the two should agree.
+#'
+#' @return `NULL`, invisibly. The estimator is added to the registry as a
+#'   side effect.
 #'
 #' @examples
 #' my_fn <- function(data, ...) {
@@ -36,62 +73,96 @@
 #' @seealso \code{\link{get_estimator}}, \code{\link{list_estimators}},
 #'   \code{\link{remove_estimator}}, \code{\link{build_network}}
 #'
+#' @note The \pkg{idiographic} package exports a function with the same
+#'   name. With both packages attached, the one attached last masks the
+#'   other; write `Nestimate::register_estimator()` to call this one.
 #' @export
 register_estimator <- function(name, fn, description, directed) {
-  stopifnot(
-    is.character(name), length(name) == 1, nzchar(name),
-    is.function(fn),
-    is.character(description), length(description) == 1,
-    is.logical(directed), length(directed) == 1
+  .assert(
+    "`name` must be a single non-empty character string" =
+      is.character(name) && length(name) == 1 && nzchar(name),
+    "`fn` must be a function" = is.function(fn),
+    "`description` must be a single character string" =
+      is.character(description) && length(description) == 1,
+    "`directed` must be TRUE or FALSE" =
+      is.logical(directed) && length(directed) == 1
   )
+  # build_network() resolves a method alias before it reads the registry, so
+  # an estimator registered under one is stored but never called.
+  resolved <- .resolve_method_alias(name)
+  if (!identical(resolved, name)) {
+    warning(warningCondition(sprintf(paste0(
+      "\"%s\" is an alias of the built-in method \"%s\": build_network(method = ",
+      "\"%s\") runs \"%s\", so this estimator will not be called. Register it ",
+      "under another name."), name, resolved, name, resolved),
+      class = "nestimate_alias_shadowed", call = NULL))
+  }
   entry <- list(fn = fn, description = description, directed = directed)
   assign(name, entry, envir = .estimator_registry)
   invisible(NULL)
 }
 
 
-#' Retrieve a Registered Estimator
+#' Retrieve a registered estimator
 #'
 #' @description
-#' Retrieve a registered network estimator by name.
+#' `get_estimator()` returns the registry entry of one estimator: its
+#' function, description and directedness, as [build_network()] uses them. A
+#' name that is not registered raises an error that lists the registered
+#' names. Method aliases such as `"tna"` are not resolved here; give the
+#' registered name, as [list_estimators()]
+#' shows it.
 #'
-#' @param name Character. Name of the estimator to retrieve.
+#' @param name The registered name of the estimator, a single string.
 #'
-#' @return A list with elements \code{fn}, \code{description}, \code{directed}.
+#' @return A list with `fn` (the estimator function), `description` (a
+#'   string) and `directed` (`TRUE` or `FALSE`).
 #'
 #' @examples
 #' est <- get_estimator("relative")
 #'
 #' @seealso \code{\link{register_estimator}}, \code{\link{list_estimators}}
 #'
+#' @note The \pkg{idiographic} package exports a function with the same
+#'   name. With both packages attached, the one attached last masks the
+#'   other; write `Nestimate::get_estimator()` to call this one.
 #' @export
 get_estimator <- function(name) {
-  stopifnot(is.character(name), length(name) == 1)
+  .assert("`name` must be a single character string" =
+            is.character(name) && length(name) == 1)
   if (!exists(name, envir = .estimator_registry, inherits = FALSE)) {
     available <- ls(envir = .estimator_registry)
-    stop(
+    stop(errorCondition(
       sprintf("Estimator '%s' not found. Available: %s",
               name, paste(sort(available), collapse = ", ")),
-      call. = FALSE
-    )
+      class = "nestimate_bad_input", call = NULL
+    ))
   }
   get(name, envir = .estimator_registry, inherits = FALSE)
 }
 
 
-#' List All Registered Estimators
+#' List the registered estimators
 #'
 #' @description
-#' Return a data frame summarising all registered network estimators.
+#' `list_estimators()` returns the estimators [build_network()] can call by
+#' name: the fifteen built-ins and any added with
+#' [register_estimator()]. Aliases such as
+#' `"tna"` or `"ebicglasso"` are not listed; the *Estimators* section of
+#' [build_network()] gives them.
 #'
-#' @return A data frame with columns \code{name}, \code{description},
-#'   \code{directed}.
+#' @return A data frame with one row per registered estimator, sorted by
+#'   name, and columns `name`, `description` and `directed` (`TRUE` for
+#'   directed networks). With an empty registry it has no rows.
 #'
 #' @examples
 #' list_estimators()
 #'
 #' @seealso \code{\link{register_estimator}}, \code{\link{get_estimator}}
 #'
+#' @note The \pkg{idiographic} package exports a function with the same
+#'   name. With both packages attached, the one attached last masks the
+#'   other; write `Nestimate::list_estimators()` to call this one.
 #' @export
 list_estimators <- function() {
   nms <- ls(envir = .estimator_registry)
@@ -117,14 +188,19 @@ list_estimators <- function() {
 }
 
 
-#' Remove a Registered Estimator
+#' Remove a registered estimator
 #'
 #' @description
-#' Remove a network estimator from the registry.
+#' `remove_estimator()` takes an estimator out of the registry, so
+#' [build_network()] no longer finds it by name. Built-ins can be removed
+#' too; they come back when the package is loaded again. A name that is not
+#' registered raises an error.
 #'
-#' @param name Character. Name of the estimator to remove.
+#' @param name The registered name of the estimator to remove, a single
+#'   string.
 #'
-#' @return Invisible \code{NULL}.
+#' @return `NULL`, invisibly. The entry is removed from the registry as a
+#'   side effect.
 #'
 #' @examples
 #' register_estimator("test_est", function(data, ...) diag(3),
@@ -133,14 +209,18 @@ list_estimators <- function() {
 #'
 #' @seealso \code{\link{register_estimator}}, \code{\link{list_estimators}}
 #'
+#' @note The \pkg{idiographic} package exports a function with the same
+#'   name. With both packages attached, the one attached last masks the
+#'   other; write `Nestimate::remove_estimator()` to call this one.
 #' @export
 remove_estimator <- function(name) {
-  stopifnot(is.character(name), length(name) == 1)
+  .assert("`name` must be a single character string" =
+            is.character(name) && length(name) == 1)
   if (!exists(name, envir = .estimator_registry, inherits = FALSE)) {
-    stop(
+    stop(errorCondition(
       sprintf("Estimator '%s' not found in registry.", name),
-      call. = FALSE
-    )
+      class = "nestimate_bad_input", call = NULL
+    ))
   }
   rm(list = name, envir = .estimator_registry)
   invisible(NULL)
@@ -179,6 +259,9 @@ remove_estimator <- function(name) {
                      directed = TRUE)
   register_estimator("reverse", .estimator_reverse,
                      "Reverse (reply) transitions: transpose of frequency",
+                     directed = TRUE)
+  register_estimator("latency", .estimator_latency,
+                     "Reply network weighted by response speed (latency)",
                      directed = TRUE)
   register_estimator("wtna", .estimator_wtna,
                      "Window-based TNA transitions (one-hot)", directed = TRUE)

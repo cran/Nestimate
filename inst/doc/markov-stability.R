@@ -10,64 +10,36 @@ knitr::opts_chunk$set(
   message   = FALSE
 )
 
-## -----------------------------------------------------------------------------
+## ----network------------------------------------------------------------------
 library(Nestimate)
+net <- build_network(trajectories, method = "relative")
+net
 
-## -----------------------------------------------------------------------------
-dim(trajectories)
-table(as.vector(trajectories), useNA = "always")
+## ----passage------------------------------------------------------------------
+pt <- passage_time(net)
+print(pt, digits = 2)
+plot(pt)
 
-## -----------------------------------------------------------------------------
-sub <- trajectories[rowSums(trajectories == "Active", na.rm = TRUE) > 7, ]
-nrow(sub)
+## ----stability----------------------------------------------------------------
+ms <- markov_stability(net)
+summary(ms)
+plot(ms)
 
-## ----fig.height=7-------------------------------------------------------------
-sequence_plot(trajectories, type = "heatmap")
+## ----clusters-----------------------------------------------------------------
+clusters <- build_clusters(trajectories, k = 3, seed = 2026)
+clusters
 
-## ----fig.height=5-------------------------------------------------------------
-sequence_plot(sub, type = "heatmap")
+## ----cluster-networks---------------------------------------------------------
+cluster_networks <- build_network(clusters)
+state_distribution(cluster_networks)
 
-## -----------------------------------------------------------------------------
-net_all <- build_network(trajectories, method = "relative")
-net_sub <- build_network(sub, method = "relative")
+## ----cluster-passage, fig.width = 10, fig.height = 4--------------------------
+cluster_pt <- passage_time(cluster_networks)
+summary(cluster_pt)
+plot(cluster_pt)
 
-round(net_all$weights, 3)
-round(net_sub$weights, 3)
-
-## -----------------------------------------------------------------------------
-pt_all <- passage_time(net_all)
-pt_sub <- passage_time(net_sub)
-
-## -----------------------------------------------------------------------------
-print(pt_all, digits = 2)
-
-## -----------------------------------------------------------------------------
-print(pt_sub, digits = 2)
-
-## ----fig.height=4-------------------------------------------------------------
-plot(pt_all, title = "Full sample (n = 138)")
-
-## ----fig.height=4-------------------------------------------------------------
-plot(pt_sub, title = "Mostly-active learners (n = 42)")
-
-## ----echo=FALSE---------------------------------------------------------------
-data.frame(
-  State           = names(pt_all$stationary),
-  `Full sample`   = paste0(round(pt_all$stationary * 100, 1), "%"),
-  `Mostly active` = paste0(round(pt_sub$stationary * 100, 1), "%"),
-  check.names     = FALSE
-)
-
-## -----------------------------------------------------------------------------
-ms_all <- markov_stability(net_all)
-ms_sub <- markov_stability(net_sub)
-
-print(ms_all)
-print(ms_sub)
-
-## ----fig.height=6-------------------------------------------------------------
-plot(ms_all, title = "Full sample")
-
-## ----fig.height=6-------------------------------------------------------------
-plot(ms_sub, title = "Mostly-active learners")
+## ----cluster-stability--------------------------------------------------------
+cluster_ms <- markov_stability(cluster_networks)
+summary(cluster_ms)
+plot(cluster_ms)
 

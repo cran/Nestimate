@@ -1,143 +1,96 @@
-#' Build a Network
+#' Estimate a network
 #'
 #' @description
-#' Universal network estimation function that supports both transition
-#' networks (relative, frequency, co-occurrence) and association networks
-#' (correlation, partial correlation, graphical lasso). Uses the global
-#' estimator registry, so custom estimators can also be used.
+#' `build_network()` estimates a network from sequences, an event log,
+#' one-hot codes or numeric variables, with the estimator named by `method`,
+#' and returns a `netobject`: the object every other Nestimate verb reads
+#' (bootstrap, permutation, centrality, clustering, plotting). Each method's
+#' arguments are on its own page, named under `method`; they are given here
+#' by name, as in `build_network(df, method = "relative", actor = "id")`.
 #'
-#' @param data Data frame (sequences or per-observation frequencies) or a
-#'   square symmetric matrix (correlation or covariance). A fitted
-#'   \code{net_clustering} or \code{net_mmm} object is also accepted: the
-#'   per-cluster networks are (re)built and a \code{netobject_group} is
-#'   returned.
-#' @param method Character. Required, except when \code{data} is a
-#'   \code{net_clustering} or \code{net_mmm} object, where the fitted
-#'   object's own network method is used. Name of a registered estimator.
-#'   Built-in methods: \code{"relative"}, \code{"frequency"},
-#'   \code{"co_occurrence"}, \code{"cor"}, \code{"pcor"}, \code{"glasso"},
-#'   \code{"ising"}, \code{"mgm"}, \code{"attention"}, \code{"wtna"},
-#'   \code{"wtna_cooccurrence"}, \code{"ngram"}, \code{"gap"},
-#'   \code{"reverse"}. The last three mirror \code{tna::build_model()}
-#'   types \code{"n-gram"} (adjacent pairs counted once per n-gram window
-#'   containing them; \code{params = list(n_gram = 2)}), \code{"gap"}
-#'   (pairs up to \code{max_gap + 1} positions apart, weighted by
-#'   \code{1 / distance}; \code{params = list(max_gap = 1)}) and
-#'   \code{"reverse"} (reply network: the transpose of \code{"frequency"};
-#'   \code{params = list(weighted = FALSE)}). All three return raw weights;
-#'   add \code{scaling = "normalize"} for row probabilities.
-#'   Aliases: \code{"tna"} and \code{"transition"} map to \code{"relative"};
-#'   \code{"ftna"} and \code{"counts"} map to \code{"frequency"};
-#'   \code{"cna"} and \code{"wcna"} map to \code{"co_occurrence"};
-#'   \code{"corr"} and \code{"correlation"} map to \code{"cor"};
-#'   \code{"partial"} maps to \code{"pcor"};
-#'   \code{"ebicglasso"} and \code{"regularized"} map to \code{"glasso"};
-#'   \code{"isingfit"} maps to \code{"ising"};
-#'   \code{"atna"} maps to \code{"attention"};
-#'   \code{"mixed"} and \code{"mixed_graphical"} map to \code{"mgm"};
-#'   \code{"wtna_transition"} maps to \code{"wtna"};
-#'   \code{"co-occurrence"} maps to \code{"co_occurrence"};
-#'   \code{"n-gram"} and \code{"n_gram"} map to \code{"ngram"}.
-#' @param params Named list. Method-specific parameters passed to the estimator
-#'   function (e.g. \code{list(gamma = 0.5)} for glasso, or
-#'   \code{list(format = "wide")} for transition methods). This is the key
-#'   composability feature: downstream functions like bootstrap or grid search
-#'   can store and replay the full params list without knowing method internals.
-#'   Transition estimators accept tna-style sequence options such as
-#'   \code{weighted} and \code{concat} (and the low-level \code{begin_state}
-#'   / \code{end_state}, of which \code{start} / \code{end} are the public
-#'   form -- see those arguments).
-#'   Column-like entries in \code{params} (\code{action}, \code{id},
-#'   \code{id_col}, \code{actor}, \code{time}, \code{session}, \code{order},
-#'   \code{cols}, \code{codes}, and \code{group}) are resolved before format
-#'   detection and must name existing columns. If the same column role is supplied both directly and
-#'   through \code{params}, the names must agree.
-#' @param start Boundary marker prepended to every sequence as an explicit
-#'   start state (a pure source: no incoming edges, every sequence's first
-#'   transition is \code{start -> first_observed}). \code{FALSE} (default)
-#'   adds nothing; \code{TRUE} uses the label \code{"Start"}; a single string
-#'   uses that string as the label. Only valid for the transition methods
-#'   (\code{relative}, \code{frequency}, \code{co_occurrence},
-#'   \code{attention}, \code{ngram}, \code{gap}, \code{reverse}); errors
-#'   otherwise (\code{wtna} included).
-#' @param end Boundary marker placed in the single cell after each sequence's
-#'   last observed (non-\code{NA}) state, as an explicit terminal state (a
-#'   pure sink: no outgoing edges, no self-loop -- distinct from
-#'   \code{\link{mark_terminal_state}}, which fills all trailing NAs into an
-#'   absorbing state). \code{FALSE} (default) adds nothing; \code{TRUE} uses
-#'   the label \code{"End"}; a single string uses that string as the label.
-#'   Same method restriction as \code{start}.
-#' @param labels Optional name -> label remap applied after construction.
-#'   Accepts a 2-column data.frame \code{(name, label)}, a named character
-#'   vector \code{c(name = "label")}, or a named list. Rewrites
-#'   \code{$nodes$label} and \code{dimnames(weights)}. Unmapped names pass
-#'   through unchanged.
-#' @param scaling Character vector or NULL. Post-estimation scaling to apply
-#'   (in order). Options: \code{"minmax"}, \code{"max"}, \code{"rank"},
-#'   \code{"normalize"}. Can combine: \code{c("rank", "minmax")}.
-#'   Default: \code{NULL} (no scaling).
-#' @param threshold Numeric. Absolute values below this are set to zero in the
-#'   result matrix. Default: 0 (no thresholding).
-#' @param level Character or NULL. Multilevel decomposition for the undirected
-#'   association methods (\code{cor}, \code{pcor}, \code{glasso}); a directed
-#'   estimator errors. One of \code{NULL}, \code{"between"}, \code{"within"},
-#'   \code{"both"}. Requires an id column, supplied either as \code{actor} or
-#'   as \code{params$id} / \code{params$id_col}. Default: \code{NULL}.
-#' @param actor Character. Name of the actor/person ID column for sequence
-#'   grouping. Default: \code{NULL}.
-#' @param action Character. Name of the action/state column (long format).
-#'   Default: \code{NULL}.
-#' @param time Character. Name of the time column (long format).
-#'   Default: \code{NULL}.
-#' @param session Character. Name of the session column. Default: \code{NULL}.
-#' @param order Character. Name of the ordering column. Default: \code{NULL}.
-#' @param codes Character vector. Column names of one-hot encoded states
-#'   (for onehot format). Default: \code{NULL}.
-#' @param group Character. Name of a grouping column for per-group networks.
-#'   Returns a \code{netobject_group} (named list of netobjects).
-#'   Default: \code{NULL}.
-#' @param format Character. Input format: \code{"auto"}, \code{"wide"},
-#'   \code{"long"}, or \code{"onehot"}. Default: \code{"auto"}.
-#' @param window_size Integer. Window size for one-hot windowing.
-#'   Default: \code{3L}.
-#' @param mode Character. Windowing mode for one-hot input only:
-#'   \code{"non-overlapping"} or \code{"overlapping"}. Has no effect on
-#'   wide or long sequence data (only the one-hot/wtna path reads it).
-#'   Default: \code{"non-overlapping"}.
-#' @param time_threshold Numeric or FALSE. Maximum time gap (seconds) for long
-#'   format session splitting. Set to \code{FALSE} to switch session-interval
-#'   splitting off, so each actor (or actor-session) forms a single sequence.
-#'   Default: \code{900}.
-#' @param timezone Character. Olson time zone used to interpret naive
-#'   timestamps in long-format data (offset-bearing timestamps such as
-#'   \code{...Z} or \code{+02:00} are converted from their offset). Passed to
-#'   \code{\link{prepare}}. Default: \code{"UTC"}.
-#' @param predictability Logical. If \code{TRUE} (default), compute and store
-#'   node predictability (R-squared) for undirected association methods
-#'   (glasso, pcor, cor). Stored in \code{$predictability} and auto-displayed
-#'   as donuts by \code{cograph::splot()}.
-#' @param state_cols Character vector or \code{NULL}. Explicit names of columns
-#'   to classify as state columns in the returned netobject's \code{$data}
-#'   slot. When provided, all other columns of the cleaned input go to
-#'   \code{$metadata}. Auto-detection (values-in-nodes heuristic) is bypassed.
-#'   Use this when a metadata column happens to contain values that overlap
-#'   with node names (e.g. condition labels \code{"A","B","C"} and nodes
-#'   \code{"A","B","C"}) and auto-detection would misclassify it. Default:
-#'   \code{NULL} (auto-detect).
-#' @param metadata_cols Character vector or \code{NULL}. Explicit names of
-#'   columns to force into the \code{$metadata} slot. The remaining columns
-#'   are auto-detected as state via the values-in-nodes rule. Cannot overlap
-#'   with \code{state_cols}. Default: \code{NULL}.
-#' @param ... Additional arguments passed to the estimator function.
-#' In \code{print.netobject()}, \code{print.netobject_group()} and \code{print.netobject_ml()}: Additional arguments (ignored). In \code{print.summary.netobject()}, \code{print.summary.netobject_group()}, \code{summary.netobject()} and \code{summary.netobject_group()}: Ignored.
-#' @return An object of class \code{c("netobject", "cograph_network")} containing:
+#' Column roles are declared, never read from names or values, and input
+#' that fits none of the readings raises an error of class
+#' `nestimate_bad_input`. The weights are point estimates: see how far they
+#' move under resampling with [bootstrap_network()], and compare groups with
+#' [permutation()].
+#'
+#' @param data The data the method reads (see its page), or a fitted
+#'   clustering (`net_clustering`, `net_mmm`), to build one network per
+#'   cluster with the clustering's method. Per-cluster `"latency"` networks
+#'   are not available (a clustering keeps the sequences, not the event
+#'   times): name another `method`, or the error has class
+#'   `nestimate_latency_clusters`.
+#' @param method The estimator. Each has its own page with its arguments:
+#'   \tabular{lll}{
+#'     \emph{Sequences and event logs} \tab \tab \cr
+#'     `"relative"` \tab transition network analysis (TNA) \tab see [build_tna()] for details \cr
+#'     `"frequency"` \tab frequency transition network analysis (FTNA) \tab see [build_ftna()] for details \cr
+#'     `"attention"` \tab attention transition network analysis (ATNA) \tab see [build_atna()] for details \cr
+#'     `"co_occurrence"` \tab co-occurrence network analysis (CNA) \tab see [build_cna()] for details \cr
+#'     `"ngram"` \tab n-gram transition network analysis \tab see [build_ngram()] for details \cr
+#'     `"gap"` \tab gap transition network analysis \tab see [build_gap()] for details \cr
+#'     `"reverse"` \tab reverse (reply) transition network analysis \tab see [build_reverse()] for details \cr
+#'     \emph{Message logs} \tab \tab \cr
+#'     `"latency"` \tab latency network analysis \tab see [build_latency()] for details \cr
+#'     \emph{One-hot codes} \tab \tab \cr
+#'     `"wtna"` \tab window transition network analysis (WTNA) \tab see [build_wtna()] for details \cr
+#'     `"wtna_cooccurrence"` \tab window co-occurrence network analysis \tab see [wtna()] for details \cr
+#'     \emph{Numeric variables} \tab \tab \cr
+#'     `"cor"` \tab correlation network \tab see [build_cor()] for details \cr
+#'     `"pcor"` \tab partial correlation network \tab see [build_pcor()] for details \cr
+#'     `"glasso"` \tab EBIC graphical lasso network \tab see [build_glasso()] for details \cr
+#'     `"ising"` \tab Ising model \tab see [build_ising()] for details \cr
+#'     `"mgm"` \tab mixed graphical model (MGM) \tab see [build_mgm()] for details \cr
+#'   }
+#'   The other names [list_estimators()] shows (`"tna"`, `"ftna"`,
+#'   `"atna"`, `"cna"`, ...) also work, and an estimator added with
+#'   [register_estimator()] is called by its name. Required, except for a
+#'   fitted clustering, whose own method is used.
+#' @param ... The method's arguments, by name, as listed on its page, such as
+#'   `actor`, `action`, `start` or `lambda`. For the `print()` and
+#'   `summary()` methods: ignored.
+#' @param group A column to split the data by: one network per value,
+#'   returned as a `netobject_group`. Default `NULL`.
+#' @param scaling Rescaling applied to the weights after estimation, in the
+#'   order given: `"minmax"` rescales the weights to run from 0 to 1, over
+#'   every cell for the transition methods (tna's rule, so with no zero cell
+#'   the smallest weight becomes 0) and over the non-zero weights, into
+#'   (0, 1], for the other methods, `"max"` divides by the largest absolute
+#'   weight, `"rank"` replaces the non-zero weights by their ranks, and
+#'   `"normalize"` makes each row's absolute weights sum to 1; an undirected
+#'   network whose matrix it makes asymmetric becomes directed, so both of
+#'   a pair's values are kept as edges. Zero weights stay zero under every
+#'   option. Combine them as in `c("rank", "minmax")`. Default `NULL`
+#'   (none).
+#' @param threshold Weights whose absolute value is below this are set to
+#'   zero. Default `0` (none).
+#' @param labels New display labels for the nodes, applied after estimation:
+#'   a two-column data frame (`name`, `label`), a named character vector
+#'   `c(name = "label")` or a named list. It rewrites the node labels and the
+#'   weight matrix's dimnames; nodes not listed keep their names. Default
+#'   `NULL`.
+#' @param inherit Only when `data` is a fitted clustering (`net_clustering`
+#'   or `net_mmm`) of a network: whether the per-cluster networks also take
+#'   that network's `threshold`, `scaling` and estimator settings. `FALSE`
+#'   (default) builds them with its method and the arguments given here;
+#'   `TRUE` uses its settings for any not given here, when the clusters are
+#'   built with its method. The relative networks of a `net_mmm` are the
+#'   fitted chains, which take only its `threshold` and `scaling`.
+#' @return A `netobject` (class `c("netobject", "cograph_network")`). Print it
+#'   for an overview; [extract_edges()] gives one row per edge, [extract_transition_matrix()]
+#'   and [extract_initial_probs()] the weights and initial-state
+#'   probabilities, and `cograph::splot()` draws it. [summary()] returns the
+#'   descriptive metrics, one row per metric (a `netobject_group` gives one
+#'   row per metric and group, with a `group` column). The `print()` methods
+#'   return their input invisibly.
+#'   The `netobject`'s fields:
 #' \describe{
 #'   \item{data}{The state columns of the cleaned input data, as a data frame.}
 #'   \item{metadata}{Data frame of the non-state columns of the cleaned input
 #'     (and, for long input, the per-sequence metadata), or NULL.}
 #'   \item{weights}{The estimated network weight matrix.}
 #'   \item{nodes}{Data frame with columns \code{id}, \code{label}, \code{name},
-#'     \code{x}, \code{y}. Node labels are in \code{$nodes$label}.}
+#'     \code{x}, \code{y}.}
 #'   \item{edges}{Data frame of non-zero edges with integer \code{from}/\code{to}
 #'     (node IDs) and numeric \code{weight}.}
 #'   \item{directed}{Logical. Whether the network is directed.}
@@ -147,7 +100,8 @@
 #'   \item{threshold}{The threshold applied.}
 #'   \item{n_nodes}{Number of nodes.}
 #'   \item{n_edges}{Number of non-zero edges.}
-#'   \item{level}{Decomposition level used (or NULL).}
+#'   \item{level}{Decomposition level used, or NULL; for `mgm` built without
+#'     a decomposition, the category count of each variable.}
 #'   \item{build_args}{The resolved column/format arguments (\code{actor},
 #'     \code{action}, \code{time}, \code{session}, \code{order}, \code{codes},
 #'     \code{format}, \code{window_size}, \code{mode}) used for this build.}
@@ -155,73 +109,65 @@
 #'     (cograph-compatible).}
 #'   \item{node_groups}{Node groupings data frame, or NULL.}
 #'   \item{predictability}{Named numeric vector of R-squared predictability
-#'     values per node (for undirected association methods when
-#'     \code{predictability = TRUE}). NULL for directed methods.}
+#'     values per node, for `cor`, `pcor` and `glasso` when
+#'     `predictability = TRUE`; NULL otherwise.}
 #' }
-#' Method-specific extras (e.g. \code{precision_matrix}, \code{cor_matrix},
-#' \code{frequency_matrix}, \code{initial}, \code{lambda_selected}, etc.) are
-#' preserved from the estimator output.
+#' The estimator's own results are kept beside these fields, depending on
+#' the method: for example `frequency_matrix` and `initial` for `relative`,
+#' `frequency`, `ngram`, `gap` and `reverse` (only `initial` for
+#' `attention`, neither for `co_occurrence`), `cor_matrix` and the sample
+#' size `n` for `cor`, `pcor` and `glasso`, `precision_matrix` for `pcor`
+#' and `glasso`, and `lambda_selected` for `glasso`. A `latency` network
+#' keeps `initial`, `n_replies` and `median_latency` (matrices laid out as
+#' the weights), `latency_cap_seconds` (the resolved global cap, also in
+#' `params`), `latency_unit_caps` (the per-unit caps of a non-global
+#' `latency_scope`, named by unit, also in `params`) and `latency_time`, the
+#' event times in seconds (and, for the `"actor"` and `"session"` scopes,
+#' each sequence's unit), one row per row of `data`.
 #'
-#' When \code{level = "both"}, returns an object of class
-#' \code{"netobject_ml"} with \code{$between} and \code{$within}
-#' sub-networks and a \code{$method} field. \code{level = "between"} or
-#' \code{"within"} returns a single \code{netobject} estimated on the
-#' decomposed data.
+#' With `level = "both"`, the result is a `netobject_ml` holding the
+#' between-person and within-person networks (`between` and `within`, each a
+#' `netobject`) and the `method`. `level = "between"` or `"within"` returns
+#' a single `netobject` estimated on the decomposed data.
 #'
-#' When \code{group} is supplied (or \code{data} is a \code{net_clustering} /
-#' \code{net_mmm} object), returns an object of class
-#' \code{"netobject_group"}: a named list of \code{netobject}s, one per group,
-#' carrying the grouping column in \code{attr(x, "group_col")}.
-#'
-#' @details
-#' The function works as follows:
-#' \enumerate{
-#'   \item Resolves method aliases to canonical names.
-#'   \item Validates explicit column arguments before any format guessing.
-#'   \item Retrieves the estimator function from the global registry.
-#'   \item For association methods with \code{level} specified, decomposes
-#'     the data (between-person means or within-person centering).
-#'   \item Calls the estimator: \code{do.call(fn, c(list(data = data), params))}.
-#'   \item Applies scaling and thresholding to the result matrix.
-#'   \item Extracts edges and constructs the \code{netobject}.
-#' }
-#'
-#' For long-format transition data, supplying \code{action} without
-#' \code{actor} is allowed and treats all rows as one sequence in row/time
-#' order. The function warns because a one-sequence transition network is not
-#' recommended and cannot be validated by bootstrap or other confirmatory
-#' tests.
+#' With `group`, or when `data` is a `net_clustering` or `net_mmm` object,
+#' the result is a `netobject_group`: a named list of `netobject`s, one per
+#' group, that records the grouping column in its `group_col` attribute.
 #'
 #' @examples
-#' seqs <- data.frame(V1 = c("A","B","C","A"), V2 = c("B","C","A","B"))
-#' net <- build_network(seqs, method = "relative")
-#' net
-#' \donttest{
-#' # Transition network (relative probabilities)
-#' seqs <- data.frame(
-#'   V1 = sample(LETTERS[1:4], 30, TRUE), V2 = sample(LETTERS[1:4], 30, TRUE),
-#'   V3 = sample(LETTERS[1:4], 30, TRUE), V4 = sample(LETTERS[1:4], 30, TRUE)
-#' )
-#' net <- build_network(seqs, method = "relative")
-#' print(net)
+#' build_network(trajectories, method = "relative")
+#' build_network(group_regulation_long, method = "relative", actor = "Actor",
+#'               action = "Action", time = "Time", group = "Course")
+#' build_network(trajectories, method = "attention", lambda = 2)
+#' build_network(srl_strategies, method = "glasso", gamma = 0.25)
 #'
-#' # Association network (glasso)
-#' freq_data <- convert_sequence_format(seqs, format = "frequency")
-#' net_glasso <- build_network(freq_data, method = "glasso",
-#'                              params = list(gamma = 0.5, nlambda = 50))
-#'
-#' # With scaling
-#' net_scaled <- build_network(seqs, method = "relative",
-#'                              scaling = c("rank", "minmax"))
-#' }
-#'
-#' @seealso \code{\link{register_estimator}}, \code{\link{list_estimators}},
-#'   \code{\link{bootstrap_network}}
-#'
+#' @references
+#' Saqr, M., L\enc{ó}{o}pez-Pernas, S., T\enc{ö}{o}rm\enc{ä}{a}nen, T.,
+#' Kaliisa, R., Misiejuk, K., & Tikka, S. (2025). Transition network
+#' analysis: A novel framework for modeling, visualizing, and identifying the
+#' temporal patterns of learners and learning processes. In
+#' \emph{Proceedings of the 15th International Learning Analytics and
+#' Knowledge Conference (LAK25)}. ACM. \doi{10.1145/3706468.3706513}
+#' @seealso [list_estimators()] and [register_estimator()] for the estimator
+#'   registry; [bootstrap_network()], [permutation()] and [net_centrality()]
+#'   for what to do with the network.
 #' @importFrom stats aggregate ave cor complete.cases var
 #' @importFrom utils capture.output
 #' @export
-build_network <- function(data,
+build_network <- function(data, method, ..., group = NULL, scaling = NULL,
+                          threshold = 0, labels = NULL, inherit = FALSE) {
+  # The call is re-evaluated as it was made, every argument in its place: a
+  # positional argument after `method` still binds to `actor`, and one left
+  # out stays missing (the rebuild of a clustering reads which were set).
+  call <- match.call(expand.dots = TRUE)
+  call[[1L]] <- .build_network_impl
+  .finalize_palette(eval(call, parent.frame()))
+}
+
+# The estimation behind build_network(), with the arguments of every kind of
+# network as formals; they are documented on each method's alias page.
+#' @noRd
+.build_network_impl <- function(data,
                           method,
                           actor = NULL,
                           action = NULL,
@@ -245,6 +191,12 @@ build_network <- function(data,
                           end = FALSE,
                           params = list(),
                           labels = NULL,
+                          latency_floor = 0.5,
+                          latency_cap = 0.95,
+                          latency_aggregate = c("mean", "sum"),
+                          latency_scope = c("global", "actor", "session",
+                                            "responder"),
+                          inherit = FALSE,
                           ...) {
   # --- Coerce sequence matrices (character / logical / integer) to data.frame ---
   # Numeric square matrices are left alone - they may already be transition
@@ -253,27 +205,63 @@ build_network <- function(data,
     data <- as.data.frame(data, stringsAsFactors = FALSE)
   }
 
+  # A compare_mmm() table is a data frame of fit statistics, not sequences;
+  # read as wide data its log-likelihoods and BICs became states.
+  if (inherits(data, "mmm_compare")) {
+    k_best <- data[["k"]][which.min(data[["BIC"]])]
+    stop(errorCondition(sprintf(
+      "Build from one fit: build_network(build_mmm(data, k = %d)).",
+      k_best), class = "nestimate_bad_input", call = NULL))
+  }
+
+  # The network-shaping formals a caller set explicitly; a fitted clustering
+  # rebuilds its per-cluster networks with them (they are formals, so they
+  # never reach `...`, and were silently dropped).
+  shaping <- intersect(c("scaling", "threshold", "start", "end", "params"),
+                       names(match.call()))
+  shaping_args <- mget(shaping, envir = environment())
+
   # --- Early dispatch for net_clustering objects ---
   if (inherits(data, "net_clustering")) {
     if (missing(method)) method <- data$network_method %||% "relative"
-    return(.build_network_clustering(data, method = method, ...))
+    return(.carry_state_colors(
+      do.call(.build_network_clustering,
+              c(list(data, method = method, inherit = inherit),
+                shaping_args, list(...))),
+      data))
   }
 
   # --- Early dispatch for net_mmm objects ---
   if (inherits(data, "net_mmm")) {
     if (missing(method)) method <- data$network_method %||% "relative"
+    .stop_latency_clusters(method)
     resolved <- .resolve_method_alias(method)
-    dots <- list(...)
+    dots <- c(shaping_args, list(...))
+    settings <- if (isTRUE(inherit)) data$network_settings
     if (resolved != "relative") {
       # Re-build per-component networks from hard assignments using requested method
       raw_data    <- data$data %||% data$models[[1L]]$data
       assignments <- data$assignments
       k_comp      <- data$k
       # Merge stored build_args with caller's ...; caller takes precedence
-      call_args <- if (!is.null(data$build_args)) modifyList(data$build_args, dots) else dots
+      stored <- .stored_type_params(data$build_args, dots, method,
+                                    data$network_method)
+      stored <- .inherit_settings(stored, settings, method,
+                                  data$network_method, given = names(dots))
+      call_args <- if (!is.null(stored)) modifyList(stored, dots) else dots
+      empty <- setdiff(seq_len(k_comp), assignments)
+      if (length(empty) > 0L) {
+        stop(errorCondition(sprintf(paste(
+          "build_network(): no sequence is assigned to cluster %s, so its",
+          "\"%s\" network cannot be built. Refit the mixture with fewer",
+          "clusters or more starts."), paste(empty, collapse = ", "), method),
+          class = "nestimate_empty_cluster", call = NULL))
+      }
       nets <- lapply(seq_len(k_comp), function(m) {
-        sub <- raw_data[assignments == m, , drop = FALSE]
+        sub <- .keep_window_attrs(raw_data[assignments == m, , drop = FALSE],
+                                  raw_data)
         net <- do.call(build_network, c(list(data = sub, method = method), call_args))
+        net <- .attach_set_aside_metadata(net, data$metadata, assignments == m)
         # Inject EM-fitted initials only for directed sequence methods
         if (resolved %in% c("relative", "frequency", "attention")) {
           net$initial <- data$models[[m]]$initial
@@ -282,28 +270,46 @@ build_network <- function(data,
       })
       names(nets) <- paste0("Cluster ", seq_len(k_comp))
       class(nets) <- "netobject_group"
-      return(.attach_mmm_clustering(nets, data, full_data = raw_data))
+      return(.carry_state_colors(
+        .attach_mmm_clustering(nets, data, full_data = raw_data), data))
     }
+    # params identical to the fitted components' own are not a change;
+    # scaling and threshold only reshape the fitted weights, so they apply
+    # to the EM networks as build_network() applies them (scaling, then
+    # threshold).
+    if (identical(dots$params, data$models[[1L]]$params)) dots$params <- NULL
+    reshape <- dots[intersect(names(dots), c("scaling", "threshold"))]
+    # with `inherit = TRUE`, the source network's own scaling and threshold
+    # for those not given; its estimator settings do not apply to the chains
+    reshape <- .inherit_settings(
+      reshape, settings[intersect(names(settings), c("scaling", "threshold"))],
+      method, data$network_method, given = names(reshape))
+    dots <- dots[setdiff(names(dots), c("scaling", "threshold"))]
     if (length(dots)) {
-      stop(
+      stop(errorCondition(paste0(
         "Unsupported argument(s) for build_network(net_mmm) with the ",
         "pre-built relative MMM networks: ",
         paste(names(dots), collapse = ", "), ". ",
         "Use a non-relative `method` to rebuild per-cluster networks, or ",
-        "set these options before fitting the MMM.",
-        call. = FALSE
-      )
+        "set these options before fitting the MMM."),
+        class = "nestimate_bad_input", call = NULL))
     }
     # Default: wrap pre-built "relative" models (retain $initial from EM)
-    nets <- data$models
+    nets <- Map(function(net, m) {
+      net <- .reshape_weights(net, reshape$scaling, reshape$threshold %||% 0)
+      .attach_set_aside_metadata(net, data$metadata, data$assignments == m)
+    }, data$models, seq_along(data$models))
     if (is.null(names(nets))) names(nets) <- paste0("Cluster ", seq_along(nets))
     class(nets) <- "netobject_group"
-    return(.attach_mmm_clustering(nets, data,
-                                  full_data = data$data %||% data$models[[1L]]$data))
+    return(.carry_state_colors(
+      .attach_mmm_clustering(nets, data,
+                             full_data = data$data %||% data$models[[1L]]$data),
+      data))
   }
 
-  stopifnot(is.character(method), length(method) == 1)
-  stopifnot(is.list(params))
+  .assert("`method` must be a single character string" =
+            is.character(method) && length(method) == 1)
+  .assert("`params` must be a list" = is.list(params))
 
   # ---- mgm's `level`/`threshold` collide with build_network's own
   # same-named formals. build_network's `level` is the "between"/"within"/
@@ -323,73 +329,57 @@ build_network <- function(data,
         }
         threshold <- 0
       } else {
-        stop(
+        stop(errorCondition(paste0(
           "For method = \"mgm\", `threshold` must be \"LW\" or \"none\" ",
           "(coefficient thresholding rule); got: ",
-          paste(threshold, collapse = ", "), ".",
-          call. = FALSE
-        )
+          paste(threshold, collapse = ", "), "."),
+          class = "nestimate_bad_input", call = NULL
+        ))
       }
     }
     if (!is.null(level) && is.numeric(level)) {
-      # mgm `level` is one entry per MODELED variable. When `group=` is set
-      # the grouping column(s) are dropped before estimation (the group
-      # dispatch below recurses on data minus `group`), so validate against
-      # the modeled-variable count -- not raw ncol -- otherwise a correct
-      # `level` is rejected here, or a group-padded one is forwarded too
-      # long to .estimator_mgm() in the per-group call.
-      df0 <- as.data.frame(data)
-      group_cols <- if (is.null(group)) character(0) else
-        intersect(group, names(df0))
-      n_modeled <- ncol(df0) - length(group_cols)
-      if (length(level) == n_modeled) {
-        if (is.null(.param_get(params, "level"))) {
-          params$level <- level
-        }
-        level <- NULL
-      } else {
-        stop(
-          "For method = \"mgm\", numeric `level` must be an integer vector ",
-          "of length ", n_modeled, " (one level per modeled variable, 1 ",
-          "for continuous; any `group` column is excluded). To trigger ",
-          "build_network's between-/within-person decomposition instead, ",
-          "pass level = \"between\"/\"within\"/\"both\".",
-          call. = FALSE
-        )
-      }
+      # Route now; validate only once the final modeled columns are known.
+      if (is.null(.param_get(params, "level"))) params$level <- level
+      level <- NULL
     }
   }
 
-  stopifnot(is.numeric(threshold), length(threshold) == 1, threshold >= 0)
+  .assert("`threshold` must be a single number of at least 0" =
+            is.numeric(threshold) && length(threshold) == 1 &&
+            !is.na(threshold) && threshold >= 0)
   mode <- match.arg(mode)
 
   if (!is.null(state_cols)) {
-    stopifnot(is.character(state_cols))
+    .assert("`state_cols` must be a character vector of column names" =
+              is.character(state_cols))
   }
   if (!is.null(metadata_cols)) {
-    stopifnot(is.character(metadata_cols))
+    .assert("`metadata_cols` must be a character vector of column names" =
+              is.character(metadata_cols))
   }
   if (!is.null(state_cols) && !is.null(metadata_cols)) {
     overlap <- intersect(state_cols, metadata_cols)
     if (length(overlap)) {
-      stop(
+      stop(errorCondition(paste0(
         "state_cols and metadata_cols overlap: ",
         paste(overlap, collapse = ", "), ". A column must be either state ",
-        "or metadata, not both.",
-        call. = FALSE
-      )
+        "or metadata, not both."),
+        class = "nestimate_bad_input", call = NULL
+      ))
     }
   }
   if (is.data.frame(data)) {
     missing_state <- setdiff(state_cols,    names(data))
     missing_meta  <- setdiff(metadata_cols, names(data))
     if (length(missing_state)) {
-      stop("state_cols not found in data: ",
-           paste(missing_state, collapse = ", "), call. = FALSE)
+      stop(errorCondition(paste0("state_cols not found in data: ",
+           paste(missing_state, collapse = ", ")),
+           class = "nestimate_bad_input", call = NULL))
     }
     if (length(missing_meta)) {
-      stop("metadata_cols not found in data: ",
-           paste(missing_meta, collapse = ", "), call. = FALSE)
+      stop(errorCondition(paste0("metadata_cols not found in data: ",
+           paste(missing_meta, collapse = ", ")),
+           class = "nestimate_bad_input", call = NULL))
     }
   }
 
@@ -399,8 +389,78 @@ build_network <- function(data,
     params <- modifyList(params, dots)
   }
 
+  # Two declarations of the positions that disagree: the estimator would read
+  # one and `$data` keep the other. Compared after the merge, so a `cols`
+  # given in the call replaces `params$cols` before the check, as it does
+  # for the estimator.
+  declared_cols <- .param_get(params, "cols")
+  if (!is.null(state_cols) && !is.null(declared_cols) &&
+      !identical(as.character(declared_cols), state_cols)) {
+    stop(errorCondition(sprintf(paste0(
+      "`state_cols` (%s) and the declared `cols` (%s) name different ",
+      "positions; give the positions once."),
+      paste(state_cols, collapse = ", "),
+      paste(declared_cols, collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
+  }
+
   # Resolve method aliases early (needed for format detection)
   method <- .resolve_method_alias(method)
+
+  # ---- Response-latency settings ----
+  # Set only for method = "latency"; given for another method they would be
+  # ignored, so they are refused.
+  latency_given <- intersect(
+    c("latency_floor", "latency_cap", "latency_aggregate", "latency_scope"),
+    names(match.call()))
+  if (!identical(method, "latency") && length(latency_given) > 0L) {
+    stop(errorCondition(sprintf(paste0(
+      "%s appl%s to method = \"latency\" only; got method = \"%s\"."),
+      paste0("`", latency_given, "`", collapse = ", "),
+      if (length(latency_given) == 1L) "ies" else "y", method),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  if (identical(method, "latency")) {
+    # a setting given in `params` (as stored on a built network) is used
+    # unless the argument itself is given
+    from_params <- setdiff(intersect(c("latency_floor", "latency_cap",
+                                       "latency_aggregate", "latency_scope"),
+                                     names(params)), latency_given)
+    if ("latency_floor" %in% from_params) latency_floor <- params$latency_floor
+    if ("latency_cap" %in% from_params) latency_cap <- params$latency_cap
+    if ("latency_aggregate" %in% from_params) {
+      latency_aggregate <- params$latency_aggregate
+    }
+    if ("latency_scope" %in% from_params) latency_scope <- params$latency_scope
+    if (identical(latency_aggregate, c("mean", "sum"))) {
+      latency_aggregate <- "mean"
+    }
+    if (identical(latency_scope, c("global", "actor", "session",
+                                   "responder"))) {
+      latency_scope <- "global"
+    }
+    latency_settings <- .latency_settings(latency_floor, latency_cap,
+                                          latency_aggregate, latency_scope)
+    if (!is.null(latency_settings$cap_seconds) &&
+        !identical(latency_scope, "global")) {
+      cond <- simpleMessage(sprintf(paste0(
+        "`latency_scope = \"%s\"` is ignored: a cap given in seconds ",
+        "(\"%s\") applies to every reply.\n"), latency_scope, latency_cap))
+      class(cond) <- c("nestimate_ignored_argument", class(cond))
+      message(cond)
+      latency_scope <- "global"
+    }
+    if (!isFALSE(.param_get(params, "weighted", FALSE))) {
+      stop(errorCondition(paste0(
+        "`weighted` (inverse sequence length) does not apply to method = ",
+        "\"latency\", whose replies are weighted by their speed."),
+        class = "nestimate_bad_input", call = NULL))
+    }
+    params$latency_floor <- latency_floor
+    params$latency_cap <- latency_cap
+    params$latency_aggregate <- latency_aggregate
+    params$latency_scope <- latency_scope
+  }
 
   # ---- start/end boundary markers ----
   # Public surface for the internal begin_state/end_state transition options.
@@ -413,8 +473,9 @@ build_network <- function(data,
     if (is.null(x) || isFALSE(x)) return(NULL)
     if (isTRUE(x)) return(default_label)
     if (is.character(x) && length(x) == 1L && !is.na(x) && nzchar(x)) return(x)
-    stop("`", arg, "` must be TRUE/FALSE or a single non-empty string label.",
-         call. = FALSE)
+    stop(errorCondition(paste0(
+      "`", arg, "` must be TRUE/FALSE or a single non-empty string label."),
+      class = "nestimate_bad_input", call = NULL))
   }
   begin_label <- .resolve_boundary(start, "Start", "start")
   end_label   <- .resolve_boundary(end,   "End",   "end")
@@ -422,9 +483,11 @@ build_network <- function(data,
     boundary_methods <- c("relative", "frequency", "co_occurrence", "attention",
                           "ngram", "gap", "reverse")
     if (!method %in% boundary_methods) {
-      stop("`start`/`end` boundary markers are only supported for the ",
-           "transition methods (", paste(boundary_methods, collapse = ", "),
-           "); got method = \"", method, "\".", call. = FALSE)
+      stop(errorCondition(paste0(
+        "`start`/`end` boundary markers are only supported for the ",
+        "transition methods (", paste(boundary_methods, collapse = ", "),
+        "); got method = \"", method, "\"."),
+        class = "nestimate_bad_input", call = NULL))
     }
     if (!is.null(begin_label)) params$begin_state <- begin_label
     if (!is.null(end_label))   params$end_state   <- end_label
@@ -455,36 +518,76 @@ build_network <- function(data,
                                    action = action, time = time,
                                    codes = codes)
   }
+  if (identical(method, "latency") &&
+      (!is.data.frame(data) || is.null(action) || is.null(time))) {
+    stop(errorCondition(paste0(
+      "method = \"latency\" reads the time between consecutive events: ",
+      "give an event log with `action` and `time` set."),
+      class = "nestimate_bad_input", call = NULL))
+  }
 
-  # ---- Auto-match standard column names (case-insensitive) ----
+  # ---- Column roles are declared, never read from names ----
+  # The wtna methods read one-hot codes; declared positions would be ignored
+  if (method %in% c("wtna", "wtna_cooccurrence") &&
+      (!is.null(state_cols) || !is.null(.param_get(params, "cols")))) {
+    stop(errorCondition(
+      sprintf(paste0("build_network(): method \"%s\" reads one-hot codes, and ",
+                     "`state_cols` declares positions. Use \"relative\" or ",
+                     "\"frequency\" for positions, or `codes` to name the one-hot ",
+                     "columns."), method),
+      class = "nestimate_bad_input", call = NULL))
+  }
   if (is.data.frame(data)) {
-    col_lower <- tolower(names(data))
-    .match1 <- function(name) {
-      hit <- which(col_lower == name)
-      if (length(hit) == 1L) names(data)[hit] else NULL
-    }
-    if (is.null(action))  action  <- .match1("action")
-    if (is.null(time))    time    <- .match1("time")
-    if (is.null(session)) session <- .match1("session") %||% .match1("session_id")
+    .refuse_duplicate_names(data, "build_network()")
+    .stop_undeclared_identifier(data, method, action, actor, time, session,
+                                order, codes, group, state_cols, metadata_cols,
+                                params$cols, format)
+    .stop_undeclared_roles(data, method, action, actor, time, session, order,
+                           codes, group, state_cols, metadata_cols, params$cols,
+                           format)
+    .unused_role_notice(data, action, time, session,
+                        c(action, actor, time, session, group, order,
+                          metadata_cols, state_cols), order = order)
   }
 
   # ---- Group dispatch: per-group networks ----
+  # Resolve wide sequence roles before collecting a shared group alphabet.
+  # Child estimation and metadata extraction must use the same columns.
+  transition_methods <- c("relative", "frequency", "co_occurrence", "attention",
+                          "ngram", "gap", "reverse", "latency")
+  if (method %in% transition_methods && is.data.frame(data) &&
+      is.null(action) && is.null(codes) && !identical(format, "onehot")) {
+    roles_declared <- !is.null(params$cols) || !is.null(state_cols) ||
+      !is.null(metadata_cols)
+    params$cols <- .build_sequence_cols(data, params$cols, state_cols,
+                                        metadata_cols,
+                                        exclude = c(group, actor, session,
+                                          time, order,
+                                          .param_get(params, "id"),
+                                          .param_get(params, "id_col")))
+    if (!roles_declared && !is.null(params$cols)) {
+      .set_aside_notice(data, params$cols,
+                        c(group, actor, session, time, order,
+                          .param_get(params, "id"),
+                          .param_get(params, "id_col")))
+    }
+  }
   if (!is.null(group)) {
-    stopifnot(is.character(group))
-    transition_methods <- c("relative", "frequency", "co_occurrence", "attention",
-                            "ngram", "gap", "reverse")
+    .assert("`group` must be a character vector of column names" =
+              is.character(group))
     if (method %in% transition_methods && is.data.frame(data) &&
         is.null(.param_get(params, "alphabet"))) {
       if (!is.null(action) && action %in% names(data)) {
         vals <- .clean_states(as.character(data[[action]]))
       } else {
-        exclude <- c(group, actor, session, metadata_cols)
-        state_names <- if (!is.null(state_cols)) {
-          intersect(state_cols, names(data))
+        exclude <- c(group, actor, session, time, order, metadata_cols)
+        state_names <- if (!is.null(params$cols)) {
+          intersect(params$cols, names(data))
         } else {
           setdiff(names(data), exclude)
         }
-        vals <- .clean_states(as.character(unlist(data[, state_names, drop = FALSE])))
+        vals <- .clean_states(unlist(lapply(data[state_names], as.character),
+                                     use.names = FALSE))
       }
       params$alphabet <- sort(unique(c(
         vals[!is.na(vals)],
@@ -498,19 +601,52 @@ build_network <- function(data,
       grp_key <- interaction(data[, group, drop = FALSE], sep = "-",
                              drop = TRUE)
     }
+    if (anyNA(grp_key)) {
+      stop(errorCondition(sprintf(paste0(
+        "`group` has %d row(s) with a missing value. Remove them or give ",
+        "them a group label."), sum(is.na(grp_key))),
+        class = "nestimate_bad_input", call = NULL))
+    }
     grp_levels <- unique(grp_key)
     # Drop group column(s) from sub-data so they don't become state cols
-    drop_cols <- intersect(group, names(data))
+    # A group column that also plays a role (`group = "Team"` with
+    # `actor = "Team"`) stays, since the per-group build reads that role.
+    drop_cols <- setdiff(intersect(group, names(data)),
+                         c(actor, action, time, session, order))
     # Strip group from params so the recursive per-group call does not
     # try to re-canonicalize a `group` column that has been dropped from
     # `sub`. The parent call already consumed it.
     child_params <- if (is.list(params)) params[setdiff(names(params), "group")] else params
-    nets <- lapply(grp_levels, function(g) {
+    group_rows <- lapply(grp_levels, function(g) {
       sub <- data[grp_key == g, , drop = FALSE]
       if (length(drop_cols) > 0L) {
         sub <- sub[, setdiff(names(sub), drop_cols), drop = FALSE]
       }
-      build_network(
+      sub
+    })
+    # One latency cap for all groups, resolved on the pooled reply pairs of
+    # every group before the split, so the groups' weights share one scale.
+    latency_args <- list()
+    group_params <- rep(list(child_params), length(group_rows))
+    if (identical(method, "latency")) {
+      if (is.null(.param_get(child_params, "latency_cap_seconds"))) {
+        group_caps <- .latency_group_caps(
+          group_rows, params, action = action, actor = actor, time = time,
+          session = session, order = order, time_threshold = time_threshold,
+          timezone = timezone)
+        group_params <- lapply(group_caps, function(caps) {
+          child_params$latency_cap_seconds <- caps$global
+          child_params$latency_unit_caps <- caps$units
+          child_params
+        })
+      }
+      latency_args <- list(latency_floor = latency_floor,
+                           latency_cap = latency_cap,
+                           latency_aggregate = latency_aggregate,
+                           latency_scope = latency_scope)
+    }
+    nets <- Map(function(sub, child_params) {
+      do.call(build_network, c(list(
         sub, method = method, actor = actor, action = action,
         time = time, session = session, order = order, codes = codes,
         group = NULL, format = format, window_size = window_size,
@@ -518,9 +654,8 @@ build_network <- function(data,
         level = level, time_threshold = time_threshold,
         timezone = timezone, predictability = predictability,
         state_cols = state_cols, metadata_cols = metadata_cols,
-        params = child_params, ...
-      )
-    })
+        labels = labels, params = child_params), latency_args, list(...)))
+    }, group_rows, group_params)
     names(nets) <- as.character(grp_levels)
     attr(nets, "group_col") <- group
     class(nets) <- "netobject_group"
@@ -539,12 +674,20 @@ build_network <- function(data,
       # Has action column = long event log
       format <- "long"
     } else {
-      # Check if all columns (excluding actor/session) are binary
-      exclude <- c(actor, session)
+      # One-hot is never read from the values (owner, 2026-11-07): only
+      # `method = "wtna"` declares it, by its name. Every other method reads
+      # 0/1 columns as positions (sequence methods, which refuse them unless
+      # declared) or as variables (association methods).
+      # Declared roles are not codes: the same exclusion `.resolve_codes()` uses.
+      exclude <- c(actor, session, metadata_cols, group)
       check_cols <- setdiff(names(data), exclude)
-      if (length(check_cols) >= 2L && all(vapply(
+      declared <- !is.null(state_cols) || !is.null(.param_get(params, "cols")) ||
+        !is.null(.marked_positions(data))
+      if (!declared && method %in% c("wtna", "wtna_cooccurrence") &&
+          length(check_cols) >= 2L && all(vapply(
         data[, check_cols, drop = FALSE],
-        function(x) is.numeric(x) && all(x[!is.na(x)] %in% c(0, 1)),
+        function(x) (is.numeric(x) || is.logical(x)) &&
+          all(x[!is.na(x)] %in% c(0, 1)),
         logical(1)
       ))) {
         is_onehot <- TRUE
@@ -558,17 +701,21 @@ build_network <- function(data,
   # ---- Long format: prepare event log data ----
   if (format == "long" && !is.null(action) && is.data.frame(data) &&
       action %in% names(data)) {
-    if (is.null(actor)) .single_sequence_notice(type = "message")
-    prep_args <- list(data = data, action = action)
-    if (!is.null(actor)) prep_args$actor <- actor
-    if (!is.null(time)) prep_args$time <- time
-    if (!is.null(session)) prep_args$session <- session # nocov start
-    if (!is.null(order)) prep_args$order <- order # nocov end
-    prep_args$time_threshold <- time_threshold
-    prep_args$timezone <- timezone
-
-    prepared <- do.call(prepare, prep_args)
+    prepared <- .prepare_event_log(data, params, action = action,
+                                   actor = actor, time = time,
+                                   session = session, order = order,
+                                   time_threshold = time_threshold,
+                                   timezone = timezone)
+    # prepare()'s time-parsing options belong to prepare(), not to the
+    # estimator (which would ignore them silently).
+    params[.prepare_time_options(params)] <- NULL
     data <- prepared$sequence_data
+    if (identical(method, "latency")) {
+      latency_time <- .latency_time_frame(prepared)
+      row_units <- .latency_row_units(prepared, latency_scope, actor)
+      if (!is.null(row_units)) latency_time[[.LATENCY_UNIT_COL]] <- row_units
+    }
+    if (nrow(data) == 1L) .single_sequence_note()
     format <- "wide"
     params$format <- "wide"
   } else {
@@ -577,18 +724,36 @@ build_network <- function(data,
 
   # ---- One-hot format: dispatch to wtna/cna path ----
   if (format == "onehot" || is_onehot) {
+    # These count positions of states, and would read 0, 1 and the ids as states
+    if (method %in% c("attention", "ngram", "gap", "reverse", "latency")) {
+      stop(errorCondition(
+        sprintf(paste0("build_network(): method \"%s\" reads positions of states and ",
+                       "has no reading of one-hot data. Use \"relative\", ",
+                       "\"frequency\", \"co_occurrence\" or \"wtna\"."), method),
+        class = "nestimate_bad_input", call = NULL))
+    }
+    # The rows are time points of 0/1 codes, not sequences: there is no first
+    # or last state to mark, and the one-hot counting never reads the markers.
+    if (!is.null(.param_get(params, "begin_state")) ||
+        !is.null(.param_get(params, "end_state"))) {
+      stop(errorCondition(paste0(
+        "build_network(): `start`/`end` boundary markers apply to sequences, ",
+        "not one-hot windows. Drop them, or build the network from the ",
+        "sequences of states."),
+        class = "nestimate_bad_input", call = NULL))
+    }
     resolved_codes <- .resolve_codes(
       as.data.frame(data), codes,
-      exclude = c(actor, session)
+      exclude = c(actor, session, metadata_cols, group)
     )
 
     # Warning for one-hot without windowing or session
     if (window_size <= 1L && is.null(session)) {
-      warning(
+      warning(warningCondition(paste0(
         "One-hot data without windowing or sessions produces sparse networks. ",
-        "Consider setting window_size > 1 or providing session.",
-        call. = FALSE
-      )
+        "Consider setting window_size > 1 or providing session."),
+        class = "nestimate_sparse_onehot", call = NULL
+      ))
     }
 
     # Build grouping from actor + session
@@ -610,32 +775,59 @@ build_network <- function(data,
     # Explicit column roles decide what the estimator reads. Without this a
     # declared metadata column was counted as a sequence position (its values
     # became states) and was only moved to $metadata after estimation.
-    if (is.data.frame(data) && is.null(params$cols) &&
-        (!is.null(state_cols) || !is.null(metadata_cols))) {
-      params$cols <- if (!is.null(state_cols)) {
-        state_cols
-      } else {
-        setdiff(names(data), c(metadata_cols, actor,
-                               .param_get(params, "id")))
-      }
+    if (is.data.frame(data) &&
+        (method %in% transition_methods || !is.null(state_cols) ||
+         !is.null(metadata_cols))) {
+      params$cols <- .build_sequence_cols(data, params$cols, state_cols,
+                                          metadata_cols,
+                                          exclude = c(actor, session, time,
+                                            order,
+                                            .param_get(params, "id"),
+                                            .param_get(params, "id_col")),
+                                          infer_numeric_metadata =
+                                            method %in% transition_methods)
+    }
+    if (is.data.frame(data) && method %in% transition_methods) {
+      windowing <- .sequence_window(data, params, method, mode)
+      data <- windowing$data
+      params <- windowing$params
     }
   }
 
+  # Declared metadata columns, and the `time` and `order` columns, are not
+  # variables of an association network (cor, pcor, glasso, ising, mgm);
+  # without this they entered as nodes. Dropped before the sequence check
+  # below, so a declared character covariate cannot turn numeric data into
+  # "sequences".
+  not_variables <- c(metadata_cols, time, order)
+  if (method %in% c("cor", "pcor", "glasso", "ising", "mgm") &&
+      is.data.frame(data) && length(not_variables) > 0L) {
+    data <- data[, setdiff(names(data), not_variables), drop = FALSE]
+  }
   # ---- Auto-convert sequences to frequencies for association methods ----
-  # Association methods (cor, pcor, glasso, ising) require numeric data.
-  # If the data is character/factor sequence data, convert to per-row state
-  # frequency counts automatically so users can pass sequences directly.
+  # Association methods (cor, pcor, glasso) need numeric data. Categorical
+  # columns are sequence positions when there are at least two of them and
+  # fewer than two numeric columns: they are converted to per-row state
+  # frequencies and a numeric covariate is left out. Numeric variables with
+  # a stray character column (gender) are not sequences: the estimator uses
+  # the numeric columns. Declared `state_cols` are the positions, whatever
+  # the other columns hold, and are always converted.
   assoc_methods <- c("cor", "pcor", "glasso")
   if (method %in% assoc_methods && is.data.frame(data)) {
     exclude <- intersect(c(actor, session), names(data))
     check_cols <- setdiff(names(data), exclude)
-    has_char <- length(check_cols) >= 2L && any(vapply(
-      data[, check_cols, drop = FALSE],
-      function(x) is.character(x) || is.factor(x), logical(1)
-    ))
-    if (has_char) {
+    is_cat <- vapply(data[check_cols],
+                     function(x) is.character(x) || is.factor(x), logical(1))
+    is_num <- vapply(data[check_cols], is.numeric, logical(1))
+    declared <- !is.null(state_cols)
+    seq_cols <- if (declared) intersect(state_cols, check_cols) else
+      check_cols[is_cat]
+    if ((declared && length(seq_cols) > 0L) ||
+        (!declared && sum(is_cat) >= 2L && sum(is_num) < 2L)) {
+      seq_data <- data[c(exclude, seq_cols)]
       freq_data <- convert_sequence_format(
-        data, id_col = if (length(exclude) == 0L) character(0) else exclude,
+        seq_data, seq_cols = seq_cols,
+        id_col = if (length(exclude) == 0L) character(0) else exclude,
         format = "frequency"
       )
       # Drop rid and ID columns, keep only numeric frequency columns
@@ -645,11 +837,23 @@ build_network <- function(data,
     }
   }
 
-  # Declared metadata columns are not variables of an association network
-  # (cor, pcor, glasso, ising, mgm); without this they entered as nodes.
-  if (method %in% c("cor", "pcor", "glasso", "ising", "mgm") &&
-      is.data.frame(data) && !is.null(metadata_cols)) {
-    data <- data[, setdiff(names(data), metadata_cols), drop = FALSE]
+  # `actor` names the ID column in wide and association data as well as in
+  # long data: hand it to the estimator under the name it takes (`id` for
+  # sequence estimators, `id_col` for association estimators), otherwise the
+  # ID values become states or the ID column a variable.
+  estimator <- get_estimator(method)
+  # (All-binary association data is detected as one-hot above; that only
+  # matters to sequence estimators, so `id_col` is passed regardless.)
+  if (!is.null(actor) && is.null(prepared) && is.data.frame(data) &&
+      all(actor %in% names(data))) {
+    est_args <- names(formals(estimator$fn))
+    one_hot <- is_onehot || identical(format, "onehot")
+    if ("id_col" %in% est_args && is.null(.param_get(params, "id_col"))) {
+      params$id_col <- actor
+    } else if (!one_hot && "id" %in% est_args &&
+               is.null(.param_get(params, "id"))) {
+      params$id <- actor
+    }
   }
 
   # ---- Multilevel decomposition ----
@@ -660,27 +864,17 @@ build_network <- function(data,
   if (!is.null(level)) {
     level <- match.arg(level, c("between", "within", "both"))
     if (is.null(id_col)) {
-      stop("'id' is required when 'level' is specified.", call. = FALSE)
+      stop(errorCondition("'id' is required when 'level' is specified.",
+                          class = "nestimate_bad_input", call = NULL))
     }
     if (!is.data.frame(data)) {
-      stop("'data' must be a data frame when 'level' is specified.",
-           call. = FALSE)
+      stop(errorCondition(
+        "'data' must be a data frame when 'level' is specified.",
+        class = "nestimate_bad_input", call = NULL))
     }
   }
 
-  # Validate scaling
-  if (!is.null(scaling)) {
-    valid_scaling <- c("minmax", "max", "rank", "normalize")
-    bad <- setdiff(scaling, valid_scaling)
-    if (length(bad) > 0) {
-      stop("Unknown scaling method(s): ", paste(bad, collapse = ", "),
-           ". Options: ", paste(valid_scaling, collapse = ", "),
-           call. = FALSE)
-    }
-  }
-
-  # Get estimator from registry
-  estimator <- get_estimator(method)
+  .check_scaling(scaling)
 
   # Multilevel decomposition is only defined for undirected association
   # methods. For directed transition estimators the decomposition is a
@@ -688,26 +882,26 @@ build_network <- function(data,
   # falsely labelled "[between-person]" (and a fake netobject_ml with
   # byte-identical between/within). Error clearly instead of mislabelling.
   if (!is.null(level) && isTRUE(estimator$directed)) {
-    stop(
+    stop(errorCondition(paste0(
       "'level' (multilevel decomposition) is only supported for undirected ",
-      "association methods (cor, pcor, glasso). Method '", method,
+      "association methods (cor, pcor, glasso, mgm). Method '", method,
       "' is a directed estimator and has no between-/within-person ",
-      "decomposition.",
-      call. = FALSE
-    )
+      "decomposition."),
+      class = "nestimate_bad_input", call = NULL
+    ))
   }
 
   # level = "both": recursive dispatch
   if (identical(level, "both")) {
     between <- build_network(
-      data, method = method, params = params, scaling = scaling,
-      threshold = threshold, level = "between",
-      predictability = predictability
+      data, method = method, actor = actor, params = params,
+      scaling = scaling, threshold = threshold, level = "between",
+      predictability = predictability, labels = labels
     )
     within_net <- build_network(
-      data, method = method, params = params, scaling = scaling,
-      threshold = threshold, level = "within",
-      predictability = predictability
+      data, method = method, actor = actor, params = params,
+      scaling = scaling, threshold = threshold, level = "within",
+      predictability = predictability, labels = labels
     )
     result <- list(between = between, within = within_net, method = method)
     class(result) <- "netobject_ml"
@@ -719,17 +913,43 @@ build_network <- function(data,
     data <- .decompose_multilevel(data, id_col = id_col, level = level)
   }
 
+  if (identical(method, "mgm") && is.data.frame(data)) {
+    # Keep identifiers until any requested multilevel decomposition has
+    # used them. MGM itself has no id_col formal and must not model them.
+    identifiers <- c(actor, .param_get(params, "id"), .param_get(params, "id_col"))
+    data <- data[, setdiff(names(data), identifiers), drop = FALSE]
+    mgm_level <- .param_get(params, "level")
+    if (!is.null(mgm_level) &&
+        (!is.numeric(mgm_level) || length(mgm_level) != ncol(data))) {
+      stop(errorCondition(paste0(
+        "For method = \"mgm\", numeric `level` must be an integer vector ",
+        "of length ", ncol(data), " (one level per modeled variable, 1 ",
+        "for continuous; group, actor and metadata columns are excluded)."),
+        class = "nestimate_bad_input", call = NULL))
+    }
+  }
+
+  # The latency estimator reads each event's time beside its state
+  if (identical(method, "latency")) data <- cbind(data, latency_time)
+
   # Call estimator
   est_result <- do.call(estimator$fn, c(list(data = data), params))
+  # The resolved caps are recorded in params, so the params reproduce the
+  # network (and a group's networks share the caps of the pooled data)
+  if (identical(method, "latency")) {
+    params$latency_cap_seconds <- est_result$latency_cap_seconds
+    params$latency_unit_caps <- est_result$latency_unit_caps
+  }
 
   # Validate estimator output
   if (!is.list(est_result) ||
       is.null(est_result$matrix) ||
       is.null(est_result$nodes) ||
       is.null(est_result$directed)) {
-    stop("Estimator '", method,
-         "' must return a list with 'matrix', 'nodes', and 'directed'.",
-         call. = FALSE)
+    stop(errorCondition(paste0(
+      "Estimator '", method,
+      "' must return a list with 'matrix', 'nodes', and 'directed'."),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   net_matrix <- est_result$matrix
@@ -739,10 +959,14 @@ build_network <- function(data,
   # Apply scaling
   if (!is.null(scaling)) {
     net_matrix <- .apply_scaling(
-      net_matrix, scaling,
-      include_zeros = method %in% c("relative", "frequency", "co_occurrence",
-                                    "attention", "ngram", "gap", "reverse")
+      net_matrix, scaling, include_zeros = .scaling_includes_zeros(method)
     )
+    # a row-wise scaling ("normalize") of an undirected network gives each
+    # cell its own value: the network is then directed, or the lower
+    # triangle would be dropped from its edges
+    if (!isTRUE(directed) && !isSymmetric(unname(net_matrix))) {
+      directed <- TRUE
+    }
   }
 
   # Apply threshold
@@ -772,8 +996,41 @@ build_network <- function(data,
     } else {
       character(0)
     }
+    # The positions the estimator read (.prepare_sequence_wide(): `cols`, or
+    # every column but the id), so `$data` keeps an all-missing position and
+    # a resample reads the sequences the network was estimated from.
+    auto_wide_state <- if (is.null(state_cols) &&
+                           method %in% transition_methods &&
+                           !identical(format, "onehot")) {
+      intersect(.select_state_cols(raw_data, .param_get(params, "id"),
+                                   params$cols),
+                names(raw_data))
+    } else {
+      character(0)
+    }
+    auto_variable_state <- if (is.null(state_cols) &&
+                               !method %in% transition_methods &&
+                               all(nodes %in% names(raw_data)) &&
+                               any(vapply(raw_data[intersect(nodes, names(raw_data))],
+                                 function(col) {
+                                   vals <- .clean_states(as.character(col))
+                                   any(!is.na(vals) & !vals %in% nodes)
+                                 }, logical(1)))) {
+      intersect(nodes, names(raw_data))
+    } else {
+      character(0)
+    }
+    # A window with nothing in it still holds its place in the window blocks.
+    auto_window_state <- if (is.null(state_cols) &&
+                             isTRUE(attr(raw_data, "windowed"))) {
+      grep("^W[0-9]+_T[0-9]+$", names(raw_data), value = TRUE)
+    } else {
+      character(0)
+    }
     user_state <- union(intersect(state_cols, names(raw_data)),
-                        auto_onehot_state)
+                        union(auto_variable_state,
+                              union(auto_window_state,
+                                    union(auto_onehot_state, auto_wide_state))))
     user_meta  <- intersect(metadata_cols, names(raw_data))
 
     if (length(user_state) > 0L) {
@@ -795,7 +1052,8 @@ build_network <- function(data,
     if (length(resolved_extra) > 0L) {
       extra_df <- raw_data[, resolved_extra, drop = FALSE]
       metadata <- if (is.null(metadata)) extra_df else cbind(metadata, extra_df)
-      raw_data <- raw_data[, resolved_state, drop = FALSE]
+      raw_data <- .keep_window_attrs(raw_data[, resolved_state, drop = FALSE],
+                                     raw_data)
     }
     # Clean void/missing markers in character/factor state columns
     if (is.data.frame(raw_data)) {
@@ -818,7 +1076,9 @@ build_network <- function(data,
   )
 
   result <- list(
-    data = raw_data,
+    # the network holds its roles, so a verb that rebuilds from it needs no guess
+    data = if (is.data.frame(raw_data) && method %in% transition_methods &&
+               !identical(format, "onehot")) .mark_positions(raw_data) else raw_data,
     metadata = metadata,
     weights = net_matrix,
     nodes = nodes_df,
@@ -836,20 +1096,26 @@ build_network <- function(data,
       order = order, codes = codes, format = format,
       window_size = window_size, mode = mode
     ),
-    meta = list(
+    meta = c(list(
       source = "nestimate",
       layout = NULL,
       tna = list(method = method)
-    ),
+    ), .splot_contract(method)),
     node_groups = NULL
   )
 
   # Carry over method-specific extras (exclude cleaned_data - identical to $data)
   extras <- setdiff(names(est_result),
                     c("matrix", "nodes", "directed", "cleaned_data"))
+  # Loop kept: `[[<-` skips an extra that is NULL; `result[extras] <-` would
+  # add a NULL field for it.
   for (key in extras) {
     result[[key]] <- est_result[[key]]
   }
+  # mgm returns its per-variable category counts as `level`; a network built
+  # with a decomposition keeps the decomposition there, which is what the
+  # resampling verbs and print() read
+  if (is.character(level)) result$level <- level
 
   # Auto-compute predictability (R^2) for undirected association methods.
   # Stored as a named numeric vector for backward compatibility with downstream
@@ -871,6 +1137,32 @@ build_network <- function(data,
 }
 
 
+#' prepare()'s time-parsing options among `params`
+#' @noRd
+.prepare_time_options <- function(params) {
+  intersect(c("custom_format", "is_unix_time", "unix_time_unit"),
+            names(params))
+}
+
+#' Run prepare() on an event log with build_network()'s roles
+#'
+#' @return The `nestimate_data` from [prepare()].
+#' @noRd
+.prepare_event_log <- function(data, params, action, actor = NULL,
+                               time = NULL, session = NULL, order = NULL,
+                               time_threshold = 900, timezone = "UTC") {
+  prep_args <- list(data = data, action = action)
+  if (!is.null(actor)) prep_args$actor <- actor
+  if (!is.null(time)) prep_args$time <- time
+  if (!is.null(session)) prep_args$session <- session # nocov start
+  if (!is.null(order)) prep_args$order <- order # nocov end
+  prep_args$time_threshold <- time_threshold
+  prep_args$timezone <- timezone
+  time_opts <- .prepare_time_options(params)
+  prep_args[time_opts] <- params[time_opts]
+  do.call(prepare, prep_args)
+}
+
 #' @noRd
 .canonicalize_build_network_params <- function(params,
                                                actor = NULL,
@@ -890,13 +1182,13 @@ build_network <- function(data,
       return(value)
     }
     if (!identical(as.character(current), as.character(value))) {
-      stop(
+      stop(errorCondition(paste0(
         "'", formal_name, "' and 'params$", param_name,
         "' specify different columns: ",
         paste(as.character(current), collapse = ", "), " vs ",
-        paste(as.character(value), collapse = ", "),
-        call. = FALSE
-      )
+        paste(as.character(value), collapse = ", ")),
+        class = "nestimate_bad_input", call = NULL
+      ))
     }
     current
   }
@@ -904,15 +1196,16 @@ build_network <- function(data,
   params_format <- .param_get(params, "format")
   if (!is.null(params_format)) {
     if (!is.character(params_format) || length(params_format) != 1L) {
-      stop("'params$format' must be a single character value.", call. = FALSE)
+      stop(errorCondition("'params$format' must be a single character value.",
+                          class = "nestimate_bad_input", call = NULL))
     }
     params_format <- match.arg(params_format, c("auto", "wide", "long", "onehot"))
     if (!identical(format, "auto") && !identical(format, params_format)) {
-      stop(
+      stop(errorCondition(paste0(
         "'format' and 'params$format' specify different values: ",
-        format, " vs ", params_format,
-        call. = FALSE
-      )
+        format, " vs ", params_format),
+        class = "nestimate_bad_input", call = NULL
+      ))
     }
     if (identical(format, "auto")) {
       format <- params_format
@@ -930,6 +1223,53 @@ build_network <- function(data,
     group = .take_param(group, "group"),
     format = format
   )
+}
+
+
+#' Window a sequence network from `params`
+#'
+#' `params = list(window_size =, window_span =, windowed =)` count transitions
+#' between consecutive blocks of positions, as tna() does. The window travels as
+#' the data attributes .prepare_onehot() sets, so the estimators and the
+#' resampling verbs read one definition; windows the data already records win.
+#' @noRd
+.sequence_window <- function(data, params, method, mode = NULL) {
+  size <- .param_get(params, "window_size")
+  span <- .param_get(params, "window_span")
+  if (is.null(size) && is.null(span) &&
+      !isTRUE(.param_get(params, "windowed"))) {
+    return(list(data = data, params = params))
+  }
+  if (!method %in% c("relative", "frequency", "co_occurrence")) {
+    stop(errorCondition(
+      sprintf(paste0("`params$window_size` applies to the methods relative, ",
+                     "frequency and co_occurrence, not to \"%s\"."), method),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  is_positive_whole <- function(x) {
+    is.null(x) || (is.numeric(x) && length(x) == 1L && is.finite(x) &&
+                     x >= 1 && x == round(x))
+  }
+  if (!is_positive_whole(size) || !is_positive_whole(span)) {
+    stop(errorCondition(
+      "`params$window_size` and `params$window_span` must be positive whole numbers.",
+      class = "nestimate_bad_input", call = NULL))
+  }
+  # Blocks are the only window sequence positions have; `mode` is one-hot only.
+  if (identical(.param_get(params, "mode"), "overlapping") ||
+      identical(mode, "overlapping")) {
+    warning(warningCondition(
+      paste0("`mode = \"overlapping\"` applies to one-hot data; sequence ",
+             "positions are counted in non-overlapping blocks."),
+      class = "nestimate_ignored_mode", call = NULL))
+  }
+  params$mode <- NULL
+  if (!isTRUE(attr(data, "windowed"))) {
+    attr(data, "windowed") <- TRUE
+    attr(data, "window_size") <- as.integer(size %||% 2L)
+    attr(data, "window_span") <- as.integer(span %||% 1L)
+  }
+  list(data = data, params = params)
 }
 
 
@@ -953,8 +1293,9 @@ build_network <- function(data,
       return(character(0))
     }
     if (!is.character(value)) {
-      stop("'", arg, "' must be a character vector of column name(s).",
-           call. = FALSE)
+      stop(errorCondition(paste0(
+        "'", arg, "' must be a character vector of column name(s)."),
+        class = "nestimate_bad_input", call = NULL))
     }
     setdiff(value, cols)
   })
@@ -968,13 +1309,13 @@ build_network <- function(data,
   first_arg <- names(missing_by_arg)[1L]
   missing_cols <- missing_by_arg[[1L]]
   available <- paste(cols, collapse = ", ")
-  stop(
+  stop(errorCondition(paste0(
     "'", first_arg, "' column",
     if (length(missing_cols) == 1L) " " else "s ",
     "not found in data: ", paste(missing_cols, collapse = ", "),
-    ". Available columns: ", available,
-    call. = FALSE
-  )
+    ". Available columns: ", available),
+    class = "nestimate_bad_input", call = NULL
+  ))
 }
 
 
@@ -995,8 +1336,9 @@ build_network <- function(data,
       return(character(0))
     }
     if (!is.character(value)) {
-      stop("'params$", arg, "' must be a character vector of column name(s).",
-           call. = FALSE)
+      stop(errorCondition(paste0(
+        "'params$", arg, "' must be a character vector of column name(s)."),
+        class = "nestimate_bad_input", call = NULL))
     }
     setdiff(value, names(data))
   })
@@ -1005,13 +1347,13 @@ build_network <- function(data,
   if (length(missing_by_arg) > 0L) {
     first_arg <- names(missing_by_arg)[1L]
     missing_cols <- missing_by_arg[[1L]]
-    stop(
+    stop(errorCondition(paste0(
       "'params$", first_arg, "' column",
       if (length(missing_cols) == 1L) " " else "s ",
       "not found in data: ", paste(missing_cols, collapse = ", "),
-      ". Available columns: ", paste(names(data), collapse = ", "),
-      call. = FALSE
-    )
+      ". Available columns: ", paste(names(data), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL
+    ))
   }
 
   .check_param_conflict <- function(formal_value, param_name,
@@ -1020,13 +1362,13 @@ build_network <- function(data,
       return(invisible(TRUE))
     }
     if (!identical(as.character(formal_value), as.character(params[[param_name]]))) {
-      stop(
+      stop(errorCondition(paste0(
         "'", formal_name, "' and 'params$", param_name,
         "' specify different columns: ",
         paste(as.character(formal_value), collapse = ", "), " vs ",
-        paste(as.character(params[[param_name]]), collapse = ", "),
-        call. = FALSE
-      )
+        paste(as.character(params[[param_name]]), collapse = ", ")),
+        class = "nestimate_bad_input", call = NULL
+      ))
     }
     invisible(TRUE)
   }
@@ -1043,15 +1385,26 @@ build_network <- function(data,
 # ---- S3 methods ----
 
 #' @rdname build_network
-#' @param x For the \code{print()} method: an object of class \code{netobject}, \code{netobject_group} or \code{netobject_ml} (or its \code{summary()}).
-#' @param digits Integer. Decimal places for the weight summary. Default \code{3}. Non-breaking: \code{print(x)} keeps the same shape as before, with the addition of a weight-range column.
-#' @param object For the \code{summary()} method: an object of class \code{netobject} or \code{netobject_group}.
-#' @param combined Logical. Combine into one wide data.frame? Default `TRUE`.
-#' @return In \code{print.netobject()}, \code{print.netobject_group()} and \code{print.netobject_ml()}: The input object, invisibly.
-#' @return In \code{summary.netobject()}: A `data.frame` with columns `metric` and `value`, of class `c("summary.netobject", "data.frame")`.
-#' @return In \code{summary.netobject_group()}: Either a `data.frame` (one column per group) or a named list of `summary.netobject` objects, of class `c("summary.netobject_group", ...)`.
+#' @param x For the `print()` methods: a `netobject`, `netobject_group` or
+#'   `netobject_ml`, or the result of `summary()` on one.
+#' @param digits For `print()` of a `netobject_group`: decimal places of the
+#'   weight range. Default `3`.
+#' @param object For `summary()`: a `netobject` or `netobject_group`.
+#' @param combined For `summary()` of a `netobject_group`: `TRUE` (default)
+#'   joins the groups' metrics into one data frame; `FALSE` returns a named
+#'   list of the per-group tables.
+#' @param format For `summary()` of a `netobject_group` with
+#'   `combined = TRUE`: `"long"` (default), one row per metric and group
+#'   (`metric`, `group`, `value`), or `"wide"`, one row per metric with a
+#'   column per group. Both print as a metric-by-group grid.
+#' @param n For `print()` of a `netobject`: the number of edges listed,
+#'   strongest first, self-loops included. Default `10`; `Inf` lists them
+#'   all, as does [extract_edges()] with `include_self = TRUE`;
+#'   [extract_transition_matrix()] the weight matrix and
+#'   [extract_initial_probs()] the initial probabilities.
 #' @export
-print.netobject <- function(x, ...) {
+print.netobject <- function(x, n = 10L, ...) {
+  .check_print_args(n, 0L)
   method_labels <- c(
     relative      = "Transition Network (relative probabilities)",
     frequency     = "Transition Network (frequency counts)",
@@ -1061,7 +1414,8 @@ print.netobject <- function(x, ...) {
     cor           = "Correlation Network",
     ising         = "Ising Model Network",
     attention     = "Attention Network (decay-weighted transitions)",
-    wtna          = "Window TNA (transitions)"
+    wtna          = "Window TNA (transitions)",
+    latency       = "Reply Network (response-latency weighted)"
   )
 
   label <- if (x$method %in% names(method_labels)) {
@@ -1071,7 +1425,13 @@ print.netobject <- function(x, ...) {
   }
 
   dir_label   <- if (x$directed) " [directed]" else " [undirected]"
-  level_label <- if (!is.null(x$level)) sprintf(" [%s-person]", x$level) else ""
+  # an mgm network keeps its per-variable category counts in `$level`; only
+  # the multilevel "between"/"within" value is a level to print
+  level_label <- if (is.character(x$level) && length(x$level) == 1L) {
+    sprintf(" [%s-person]", x$level)
+  } else {
+    ""
+  }
   cat(label, dir_label, level_label, "\n", sep = "")
 
   if (!is.null(x$n)) cat(sprintf("  Sample size: %d\n", x$n))
@@ -1094,28 +1454,29 @@ print.netobject <- function(x, ...) {
     }
   }
 
-  # ---- Weight matrix ----
-  cat("\n  Weight matrix:\n")
-  digits <- if (all(nz == floor(nz))) 0L else 3L
-  mat_r  <- round(mat, digits)
-  labels <- x$nodes$label
-  dimnames(mat_r) <- list(labels, labels)
-  formatted <- capture.output(print(mat_r))
-  cat(paste0("  ", formatted, collapse = "\n"), "\n")
-
-  # ---- Initial probabilities ----
-  if (!is.null(x$initial) && length(x$initial) > 0) {
-    cat("\n  Initial probabilities:\n")
-    init  <- x$initial
-    ord   <- order(init, decreasing = TRUE)
-    bar_w <- 40L
-    max_v <- max(init)
-    vapply(ord, function(i) {
-      bars <- if (max_v > 0) strrep("\u2588", round(init[i] / max_v * bar_w)) else ""
-      cat(sprintf("  %-12s  %.3f  %s\n", names(init)[i], init[i], bars))
-      invisible("")
-    }, character(1L))
+  # ---- Strongest edges (the matrix and the initial probabilities have
+  # their own extractors, named below) ----
+  edges <- extract_edges(x, include_self = TRUE)
+  if (nrow(edges) > 0L) {
+    edges <- edges[order(-abs(edges$weight), edges$from, edges$to), ,
+                   drop = FALSE]
+    shown <- utils::head(edges, n)
+    digits <- if (all(nz == floor(nz))) 0L else 3L
+    cat(sprintf("\n  Strongest edges (%d of %d):\n", nrow(shown),
+                nrow(edges)))
+    shown$weight <- round(shown$weight, digits)
+    shown <- shown[c("from", "to", "weight")]
+    formatted <- capture.output(print(shown, row.names = FALSE,
+                                      right = FALSE))
+    cat(paste0("  ", formatted, collapse = "\n"), "\n")
+  } else {
+    cat("\n  No edges: every weight is zero.\n")
   }
+  cat(paste0("\n  extract_edges(include_self = TRUE) lists every edge; ",
+             "extract_transition_matrix() gives the weight matrix",
+             if (length(x$initial) > 0L) {
+               ";\n  extract_initial_probs() the initial probabilities"
+             }, ".\n"))
 
   # ---- Predictability (R\u00b2) ----
   if (!is.null(x$predictability) && length(x$predictability) > 0) {
@@ -1142,6 +1503,21 @@ print.netobject <- function(x, ...) {
       cat(sprintf("  Thresholds: [%.3f, %.3f]\n", thr_rng[1], thr_rng[2]))
     }
   }
+  if (identical(x$method, "latency") && !is.null(x$latency_cap_seconds)) {
+    cat(sprintf(paste0("\n  Latency: weight 1 at 0 s, falling to %g at the ",
+                       "cap of %.4g s (%s)  |  %s per pair  |  %d replies\n"),
+                x$params$latency_floor, x$latency_cap_seconds,
+                if (is.character(x$params$latency_cap)) "given" else
+                  sprintf("%g percentile", x$params$latency_cap),
+                x$params$latency_aggregate, as.integer(sum(x$n_replies))))
+    unit_caps <- x$latency_unit_caps
+    if (length(unit_caps) > 0L) {
+      cat(sprintf(paste0("  Caps per %s: %d unit(s), %.4g to %.4g s; ",
+                         "other units use the cap above\n"),
+                  x$params$latency_scope, length(unit_caps),
+                  min(unit_caps), max(unit_caps)))
+    }
+  }
   if (!is.null(x$scaling))  cat(sprintf("\n  Scaling: %s\n",   paste(x$scaling, collapse = " -> ")))
   if (x$threshold > 0)      cat(sprintf("  Threshold: %g\n",  x$threshold))
 
@@ -1151,9 +1527,36 @@ print.netobject <- function(x, ...) {
 
 #' @rdname build_network
 #' @section Methods:
-#' * \code{print.netobject_group()}: Compact summary of a \code{netobject_group}. Header surfaces the source (a clustering attached by \code{\link{cluster_network}} or \code{\link{cluster_mmm}}, or a plain split by \code{group_col}). The per-group table carries node and edge counts, weight range, and -- when a clustering attribute is present -- N and percentage of sequences per cluster (matching the layout used by \code{\link{print.net_clustering}} and \code{\link{print.net_mmm}}).
-#' * \code{summary.netobject()}: Computes node count, edge count, density, mean shortest-path distance, mean and SD of in/out strength, mean and SD of in/out degree, in/out degree centralization (Freeman), and reciprocity. Mirrors the metric set returned by `tna::summary.tna()` so a Nestimate netobject and the equivalent tna model report numerically identical descriptive metrics.
-#' * \code{summary.netobject_group()}: Returns one summary per constituent network. With `combined = TRUE` (default) the per-group tables are joined into a single wide `data.frame` with one column per group; with `combined = FALSE` returns a named list.
+#' Printing a `netobject` shows the kind of network, the range of its
+#' weights (with the numbers of positive and negative edges for `cor`,
+#' `pcor`, `glasso` and `ising`, the mean weight otherwise), the weight
+#' matrix under the node labels, the initial probabilities and the
+#' predictability values when present, the sample size for `cor`, `pcor`,
+#' `glasso` and `ising`, the tuning values of `glasso` and `ising`, and any
+#' scaling or threshold. Printing a `netobject_group` gives a header naming
+#' its source (a clustering from `build_network()` on a `net_clustering` or
+#' `net_mmm` fit, or [cluster_network()], or a plain split by the grouping
+#' column) and one row per group with its node and edge counts and weight
+#' range; when the groups are clusters, it also shows the number and share
+#' of sequences in each, in the layout of the [build_clusters()] and
+#' [build_mmm()] prints. A `netobject_ml` prints the node, edge and sample
+#' counts of its between- and within-person networks.
+#'
+#' `summary()` gives the descriptive metrics `tna::summary.tna()` reports:
+#' node and edge counts, density, mean shortest-path distance, the mean and
+#' SD of out- and in-strength, the mean and SD of out-degree, out- and
+#' in-degree centralisation (Freeman) and reciprocity. A self-loop counts as
+#' an edge, and an undirected edge is counted once. Density divides the
+#' edge count, self-loops included, by the n(n - 1) off-diagonal pairs
+#' (n(n - 1) / 2 when undirected), as `tna::summary.tna()` and
+#' `igraph::edge_density(loops = FALSE)` do, and is capped at 1.
+#' Strengths sum absolute weights. Distances take each edge's absolute
+#' weight as its length, not its inverse, and pairs with no path between
+#' them are left out of the mean. Degree centralisation ignores self-loops,
+#' and reciprocity is the share of off-diagonal edges whose reverse is also
+#' present (1 for an undirected network). Mean distance and reciprocity are
+#' `NaN` when no pair qualifies. Printing a summary shows the counts as
+#' integers and the other metrics to four significant digits.
 #' @export
 print.netobject_group <- function(x, digits = 3L, ...) {
   digits <- as.integer(digits)
@@ -1254,38 +1657,63 @@ print.netobject_ml <- function(x, ...) {
 
 # ---- Predictability ----
 
-#' Compute Node Predictability
+#' Compute the predictability of each node
 #'
 #' @description
-#' Computes the proportion of variance explained (R\eqn{^2}) for each node in
-#' the network, following Haslbeck & Waldorp (2018).
+#' `predictability()` computes how well each node of an association network
+#' is predicted by the others: the proportion of its variance explained
+#' (R\eqn{^2}), with the root mean squared error (RMSE) of that prediction,
+#' following Haslbeck & Waldorp (2018). It reads networks estimated with
+#' `method = "glasso"`, `"pcor"` or `"cor"`, single, multilevel
+#' (`netobject_ml`) or grouped (`netobject_group`). [build_network()]
+#' stores the same R\eqn{^2} values on these networks when
+#' `predictability = TRUE` (the default), and `cograph::splot()` draws them
+#' as a ring around each node.
 #'
-#' For \code{method = "glasso"} or \code{"pcor"}, predictability is computed
-#' analytically from the precision matrix:
+#' R\eqn{^2} says how much of a node's variance its connections in the
+#' network account for; a low value leaves most of it to variables outside
+#' the network or to noise. It is computed from the matrices estimated on
+#' the sample, so it describes that sample. For `"glasso"` it reflects the
+#' regularised estimate, and for `"cor"` it depends on which edges survive
+#' `threshold`.
+#'
+#' @details
+#' For `"glasso"` and `"pcor"`, R\eqn{^2} comes from the estimated precision
+#' matrix \eqn{\Omega} (the inverse of the correlation matrix, regularised
+#' for `"glasso"`):
 #' \deqn{R^2_j = 1 - 1 / \Omega_{jj}}
-#' where \eqn{\Omega} is the precision (inverse correlation) matrix.
+#' For `"cor"`, it is the multiple R\eqn{^2} of each node regressed on its
+#' neighbours (the nodes it shares a non-zero edge with), computed from the
+#' stored correlation matrix: 0 for a node without neighbours, the squared
+#' correlation for a node with one. Values are clipped to \[0, 1\].
 #'
-#' For \code{method = "cor"}, predictability is the multiple R\eqn{^2} from
-#' regressing each node on its network neighbors (nodes with non-zero edges).
+#' RMSE predicts each standardised variable from the others (for `"cor"`,
+#' from its neighbours) with the regression weights implied by the same
+#' matrix, on the complete rows of the data, and reports the error on the
+#' variable's original scale. For `"cor"`, a node without neighbours has an
+#' RMSE equal to its standard deviation (prediction by the mean), and a
+#' singular correlation block of its neighbours gives an R\eqn{^2} of 0 and
+#' an RMSE of `NA`.
 #'
-#' @param object A \code{netobject}, \code{netobject_ml}, or
-#'   \code{netobject_group} object.
-#' @param data Optional data frame of the original variables used to estimate
-#'   the network. R\eqn{^2} never needs it (it comes from the precision or
-#'   correlation matrix stored on the object). It is used only for the
-#'   \code{RMSE} column and defaults to \code{object$data}; when neither is
-#'   available \code{RMSE} is \code{NA}.
-#' @param ... Additional arguments (ignored).
+#' @param object The network: a `netobject` estimated with `method =
+#'   "glasso"`, `"pcor"` or `"cor"`, or a `netobject_ml` or `netobject_group`
+#'   of them. A tna model, `group_tna` or bare `cograph_network` is read as
+#'   the network it holds. A network from any other method, and any other
+#'   object, raises an error of class `nestimate_bad_input`.
+#' @param data The variables the network was estimated from, used only for
+#'   the `RMSE` column; R\eqn{^2} comes from the matrices stored on the
+#'   network. Its columns are matched by node label or, failing that, by
+#'   node name. Default `NULL`, which uses the data stored on the network;
+#'   without either, or when the columns do not match, `RMSE` is `NA`. The
+#'   `netobject_ml` and `netobject_group` methods take no `data` (one passed
+#'   to them is ignored) and use each network's own.
+#' @param ... Not used.
 #'
-#' @return For \code{netobject}: a data frame with one row per node and columns
-#'   \code{node} (character), \code{R2} (numeric, between 0 and 1) and
-#'   \code{RMSE} (numeric, \code{NA} when no data is available).
-#'
-#'   For \code{netobject_ml}: a list with elements \code{$between} and
-#'   \code{$within}, each such a data frame.
-#'
-#'   For \code{netobject_group}: a named list of such data frames, one per
-#'   group.
+#' @return A data frame with one row per node and the columns `node` (the
+#'   node label), `R2` (between 0 and 1) and `RMSE` (`NA` when no data is
+#'   available). A `netobject_ml` gives a list of two such data frames,
+#'   `between` and `within`, and a `netobject_group` a named list of them,
+#'   one per group.
 #'
 #' @references
 #' Haslbeck, J. M. B., & Waldorp, L. J. (2018). How well do network models
@@ -1307,8 +1735,6 @@ predictability <- function(object, ...) {
 
 
 #' @rdname predictability
-#' @return A data frame with one row per node and columns \code{node},
-#'   \code{R2} and \code{RMSE}.
 #' @export
 predictability.netobject <- function(object, data = NULL, ...) {
   labels <- object$nodes$label
@@ -1321,6 +1747,7 @@ predictability.netobject <- function(object, data = NULL, ...) {
   } else if (!is.null(object$cor_matrix)) {
     S   <- object$cor_matrix
     net <- object$weights
+    singular <- logical(p)
     r2 <- vapply(seq_len(p), function(j) {
       neighbors <- which(net[j, ] != 0)
       if (length(neighbors) == 0L) return(0)
@@ -1328,12 +1755,27 @@ predictability.netobject <- function(object, data = NULL, ...) {
       r_vec <- S[neighbors, j]
       R_nn  <- S[neighbors, neighbors]
       tryCatch(as.numeric(crossprod(r_vec, solve(R_nn, r_vec))),
-               error = function(e) 0)
+               error = function(e) {
+                 singular[j] <<- TRUE
+                 0
+               })
     }, numeric(1))
+    # The 0 is kept (it is what this has always returned), but it means "not
+    # computable", so say which nodes it stands for.
+    if (any(singular)) {
+      warning(warningCondition(sprintf(paste0(
+        "predictability(): the correlations among the neighbours of %s are ",
+        "singular, so R2 could not be computed and is reported as 0 ",
+        "(RMSE as NA)."),
+        paste(labels[singular], collapse = ", ")),
+        class = "nestimate_singular_neighbours", call = NULL))
+    }
   } else {
-    stop("predictability() requires a precision or correlation matrix ",
-         "(methods: glasso, pcor, cor). Method '", object$method,
-         "' does not support predictability.", call. = FALSE)
+    stop(errorCondition(paste0(
+      "predictability() requires a precision or correlation matrix ",
+      "(methods: glasso, pcor, cor). Method '", object$method,
+      "' does not support predictability."),
+      class = "nestimate_bad_input", call = NULL))
   }
   r2 <- pmin(pmax(r2, 0), 1)
 
@@ -1342,8 +1784,12 @@ predictability.netobject <- function(object, data = NULL, ...) {
   rmse <- rep(NA_real_, p)
 
   if (is.data.frame(data) || is.matrix(data)) {
-    X <- tryCatch(as.matrix(data[, labels, drop = FALSE]),
-                  error = function(e) NULL)
+    # Columns carry the node labels (relabelled $data) or, for data the
+    # caller passes, the original node names.
+    cols <- if (all(labels %in% colnames(data))) labels else object$nodes$name
+    X <- if (all(cols %in% colnames(data))) {
+      as.matrix(data[, cols, drop = FALSE])
+    } else NULL
     if (!is.null(X) && is.numeric(X)) {
       X  <- X[complete.cases(X), , drop = FALSE]
       mu <- colMeans(X)
@@ -1381,10 +1827,9 @@ predictability.netobject <- function(object, data = NULL, ...) {
 
 
 #' @rdname predictability
-#' @return A list with \code{between} and \code{within} predictability data
-#'   frames.
 #' @export
 predictability.netobject_ml <- function(object, ...) {
+  .predictability_ignored_dots(...)
   list(
     between = predictability(object$between),
     within  = predictability(object$within)
@@ -1393,8 +1838,516 @@ predictability.netobject_ml <- function(object, ...) {
 
 
 #' @rdname predictability
-#' @return A named list of per-group predictability data frames.
 #' @export
 predictability.netobject_group <- function(object, ...) {
+  .predictability_ignored_dots(...)
   lapply(object, predictability)
+}
+
+# The multilevel and grouped methods read each network's own stored data; an
+# argument such as `data` given to them is not passed on.
+#' @rdname predictability
+#' @export
+predictability.default <- function(object, ...) {
+  # A tna model or group_tna, or a bare cograph_network, is read as the
+  # network it holds, as the other network verbs read it.
+  network <- .native_network(object, what = "predictability()")
+  if (inherits(network, c("netobject", "netobject_group", "netobject_ml"))) {
+    return(predictability(network, ...))
+  }
+  stop(errorCondition(sprintf(paste0(
+    "predictability() reads a network from build_network() (or a tna model ",
+    "or cograph network); got an object of class %s."),
+    paste(class(object), collapse = "/")),
+    class = "nestimate_bad_input", call = NULL))
+}
+
+.predictability_ignored_dots <- function(...) {
+  if (...length() > 0L) {
+    given <- names(list(...))
+    given <- if (is.null(given)) "" else given
+    warning(warningCondition(sprintf(paste0(
+      "predictability(): %s ignored for a multilevel or grouped network; ",
+      "each network's stored data is used."),
+      if (all(nzchar(given))) {
+        paste0(paste0("`", given, "`", collapse = ", "),
+               if (length(given) == 1L) " is" else " are")
+      } else {
+        "extra arguments are"
+      }),
+      class = "nestimate_ignored_argument", call = NULL))
+  }
+  invisible(NULL)
+}
+
+#' Resolve the wide sequence columns before estimation and group dispatch
+#'
+#' @param data A wide data frame.
+#' @param cols,state_cols Explicit estimator or public sequence selectors.
+#' @param metadata_cols Columns declared to be metadata.
+#' @param exclude Identifier and grouping columns.
+#' @param infer_numeric_metadata Whether to infer covariates: numeric columns
+#'   of mixed categorical/numeric input, and categorical columns whose values
+#'   lie outside the shared state alphabet (see
+#'   \code{.categorical_covariates()}).
+#' @return A character selector, or NULL for the estimator's default.
+#' @noRd
+.build_sequence_cols <- function(data, cols = NULL, state_cols = NULL,
+                                  metadata_cols = NULL, exclude = NULL,
+                                  infer_numeric_metadata = TRUE) {
+  .assert("`data` must be a data frame" = is.data.frame(data))
+  if (!is.null(cols)) return(cols)
+  if (!is.null(state_cols)) return(state_cols)
+  candidates <- setdiff(names(data), c(metadata_cols, exclude))
+  if (!is.null(metadata_cols)) return(candidates)
+  # positions a verb already resolved keep their roles, whatever they are called;
+  # a role declared in this call comes first
+  if (!is.null(.marked_positions(data))) return(candidates)
+  if (isTRUE(infer_numeric_metadata)) {
+    is_num <- vapply(data[candidates], is.numeric, logical(1))
+    is_cat <- vapply(data[candidates],
+                     function(x) is.character(x) || is.factor(x), logical(1))
+    all_binary <- all(vapply(data[candidates], .is_binary_column, logical(1)))
+    if (any(is_num) && !all_binary) {
+      # numeric-coded states: when the largest run of numbered position
+      # names is entirely numeric, it is the sequence and the other columns
+      # (an id, a grade, a session label) are covariates, not the other way round
+      numeric_run <- .numeric_position_run(data[candidates])
+      if (length(numeric_run) > 0L) return(numeric_run)
+    }
+    inferred <- if (any(is_num) && any(is_cat)) candidates[!is_num] else
+      candidates
+    covariates <- .categorical_covariates(data[inferred])
+    if (length(covariates) > 0L || !identical(inferred, candidates)) {
+      return(setdiff(inferred, covariates))
+    }
+  }
+  # Returning NULL would let the estimator include the excluded columns
+  # again when its own default selector does not know the session/group role.
+  if (any(exclude %in% names(data))) return(candidates)
+  NULL
+}
+
+# Numeric or logical, and only 0, 1 or missing.
+#' @noRd
+.is_binary_column <- function(x) {
+  (is.numeric(x) || is.logical(x)) && all(x[!is.na(x)] %in% c(0, 1))
+}
+
+# Names give no role, so a frame a sequence method would read with nothing
+# declared has to be one it can read safely. Association methods read numeric
+# columns and pass; a registered estimator reads what it likes.
+#' @noRd
+.stop_undeclared_roles <- function(data, method, action, actor, time, session,
+                                   order, codes, group, state_cols,
+                                   metadata_cols, cols, format) {
+  # the wtna methods read one-hot data by definition, so naming one declares it
+  sequence_methods <- c("relative", "frequency", "co_occurrence", "attention",
+                        "ngram", "gap", "reverse")
+  if (!method %in% sequence_methods || !is.null(action) ||
+      !is.null(state_cols) || !is.null(cols) || !is.null(codes) ||
+      !identical(format, "auto")) {
+    return(invisible(NULL))
+  }
+  .refuse_undeclared_roles(
+    data, "build_network()",
+    taken = c(actor, time, session, order, group, metadata_cols),
+    wide = "`state_cols` or `metadata_cols`",
+    rest_declared = !is.null(metadata_cols),
+    binary_advice = if (method %in% c("relative", "frequency", "co_occurrence")) {
+      paste0("Set `format = \"onehot\"` or `codes` for one-hot data, ",
+             "or `state_cols` for positions.")
+    } else {
+      sprintf(paste0("Set `state_cols` if they are positions. Method \"%s\" has no ",
+                     "reading of one-hot data; \"relative\", \"frequency\", ",
+                     "\"co_occurrence\" and \"wtna\" have."), method)
+    }
+  )
+}
+
+# Reading an event log as positions turns its ids and times into states, without
+# a word, and no value tells a log from a table. So a frame is read as positions
+# with nothing declared only when it holds one column or a numbered run of positions
+# (T1, T2, ...). Anything else, any column called `action`, and columns of only 0 and
+# 1, stop and ask. This refuses; it never assigns a role from a name.
+#' @noRd
+.refuse_undeclared_roles <- function(data, verb, taken = NULL, wide = "`cols`",
+                                     via_network = FALSE, whole_frame = FALSE,
+                                     rest_declared = FALSE, takes_action = TRUE,
+                                     advice = NULL, binary_advice = NULL,
+                                     reads_onehot = FALSE) {
+  .refuse_duplicate_names(data, verb)
+  if (!is.null(.marked_positions(data))) return(invisible(NULL))
+  rest <- setdiff(names(data), taken)
+  if (length(rest) == 0L) return(invisible(NULL))
+  # Columns of 0 and 1 could be one-hot codes or positions, and nothing in them says
+  # which. No reading is guessed.
+  if (all(vapply(data[rest], .is_binary_column, logical(1)))) {
+    stop(errorCondition(
+      sprintf("%s: these columns hold only 0 and 1, so they could be one-hot codes or positions: %s. %s",
+              verb, paste(sprintf("`%s`", utils::head(rest, 6L)), collapse = ", "),
+              binary_advice %||% if (via_network && reads_onehot) {
+                paste0("Declare them with build_network(format = \"onehot\") or ",
+                       "build_network(state_cols = ), and pass the network.")
+              } else if (via_network) {
+                paste0("If they are positions, declare them with ",
+                       "build_network(state_cols = ) and pass the network. One-hot ",
+                       "codes are not sequences of states, which this verb reads.")
+              } else {
+                sprintf("Set %s if they are positions.", wide)
+              }),
+      class = "nestimate_bad_input", call = NULL
+    ))
+  }
+  hit <- rest[tolower(rest) == "action"]
+  frame <- data[rest]
+  # One column has nothing beside it to mistake for a state. Otherwise a verb that
+  # sets covariates aside needs a run among the columns, and one that reads every
+  # column needs the frame to be nothing else.
+  readable <- rest_declared || length(rest) == 1L || if (whole_frame) {
+    .all_one_position_run(rest)
+  } else {
+    length(.categorical_positions(frame)) > 0L ||
+      length(.numeric_position_run(frame)) > 0L
+  }
+  if (length(hit) == 0L && readable) return(invisible(NULL))
+  problem <- if (length(hit) > 0L) {
+    sprintf("column names are not read, and `%s` is not declared", hit[1L])
+  } else if (length(beside <- .beside_position_run(frame, whole_frame)) > 0L) {
+    # the run is there; what stops a whole-frame verb is the column beside it
+    sprintf(paste0("no column role is declared, and beside the numbered run ",
+                   "of positions the frame holds: %s"),
+            paste(sprintf("`%s`", utils::head(beside, 6L)), collapse = ", "))
+  } else {
+    sprintf(paste0("no column role is declared, and these columns are not a ",
+                   "numbered run of positions (T1, T2, ...): %s"),
+            paste(sprintf("`%s`", utils::head(rest, 6L)), collapse = ", "))
+  }
+  advice <- advice %||% if (via_network) {
+    paste0("Declare them with build_network(action = ) for an event log or ",
+           "build_network(state_cols = ) for a wide table, and pass the network.")
+  } else if (takes_action) {
+    sprintf("Set `action` for an event log, or %s for a wide table.", wide)
+  } else {
+    sprintf("Set %s to the columns holding the positions.", wide)
+  }
+  stop(errorCondition(
+    sprintf("%s: %s. %s", verb, problem, advice),
+    class = "nestimate_bad_input", call = NULL
+  ))
+}
+
+# For a verb that reads every column: the columns that sit beside a numbered
+# run of positions, so its refusal names them and not the run itself.
+#' @noRd
+.beside_position_run <- function(frame, whole_frame) {
+  if (!whole_frame) return(character(0L))
+  run <- c(.categorical_positions(frame), .numeric_position_run(frame))
+  if (length(run) == 0L) return(character(0L))
+  setdiff(names(frame), run)
+}
+
+# A verb that returns positions has had them declared or checked already, so its
+# result reads back in without declaring them twice, whatever they are called. The
+# mark holds the columns, so a column added afterwards is not trusted. A numbered
+# run needs no mark, and stays a plain data frame.
+#' @noRd
+.mark_positions <- function(data) {
+  if (!.all_one_position_run(names(data))) {
+    attr(data, "nestimate_positions") <- names(data)
+  }
+  data
+}
+
+# The position columns in their current order, or NULL when the frame no longer
+# holds exactly the marked ones.
+#' @noRd
+.marked_positions <- function(data) {
+  marked <- attr(data, "nestimate_positions", exact = TRUE)
+  nms <- names(data)
+  # setequal() ignores repeats, so a duplicated name would let a column in
+  if (is.character(marked) && !anyDuplicated(nms) &&
+      length(marked) == length(nms) && setequal(marked, nms)) nms
+}
+
+# A numeric or logical matrix of only 0 and 1 could hold one-hot codes or
+# positions, and it has no columns to declare; a character matrix holds states.
+#' @noRd
+.refuse_binary_matrix <- function(x, verb, takes_cols = FALSE) {
+  if (is.matrix(x) && (is.numeric(x) || is.logical(x)) &&
+      all(x[!is.na(x)] %in% c(0, 1))) {
+    stop(errorCondition(
+      sprintf(paste0("%s: this matrix holds only 0 and 1, so it could hold one-hot ",
+                     "codes or positions. If they are positions, give them as a ",
+                     "character matrix%s."), verb,
+              if (takes_cols) " or a data frame with `cols`" else ""),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  invisible(NULL)
+}
+
+# Two columns with one name cannot be told apart by any role, and different
+# readers would keep different ones of them.
+#' @noRd
+.refuse_duplicate_names <- function(data, verb) {
+  if (!is.data.frame(data)) return(invisible(NULL))
+  dup <- unique(names(data)[duplicated(names(data))])
+  if (length(dup) == 0L) return(invisible(NULL))
+  stop(errorCondition(
+    sprintf("%s: column names must be unique; repeated: %s.", verb,
+            paste(sprintf("`%s`", dup), collapse = ", ")),
+    class = "nestimate_bad_input", call = NULL))
+}
+
+# A one-hot network stores 0 and 1 per code, and an association network its
+# variables, so reading either as positions gives meaningless states. Verbs with
+# no reading of them stop and say so, for each network of a group too.
+#' @noRd
+.refuse_onehot_network <- function(x, verb) {
+  if (inherits(x, "netobject_group")) {
+    lapply(x, .refuse_onehot_network, verb = verb)
+    return(invisible(NULL))
+  }
+  if (!inherits(x, c("netobject", "cograph_network"))) return(invisible(NULL))
+  if (.is_onehot_params(x$params)) {
+    stop(errorCondition(
+      sprintf(paste0("%s: this is a one-hot network, whose data hold 0 and 1 per code, ",
+                     "not positions of states. Build it from sequences."), verb),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  if (isTRUE(x$method %in% .association_methods)) {
+    stop(errorCondition(
+      sprintf(paste0("%s: this \"%s\" network holds variables, not sequences of ",
+                     "states. Build it with a transition method or pass the ",
+                     "sequences."), verb, x$method),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  invisible(NULL)
+}
+
+# Methods whose data are variables (columns measured on each row), not states.
+#' @noRd
+.association_methods <- c("cor", "pcor", "glasso", "ising", "mgm")
+
+# Every name numbered, with one prefix: T1, T2, ...; 1, 2, ...; W0_T1, W1_T1, ...
+#' @noRd
+.all_one_position_run <- function(nms) {
+  prefix <- sub("[0-9]+$", "", nms)
+  prefix[grepl("^W[0-9]+_T[0-9]+$", nms)] <- "W_T"
+  all(grepl("[0-9]+$", nms)) && length(unique(prefix)) == 1L
+}
+
+# A role that names a column the data lacks is a mistake, not a request to read
+# the frame some other way.
+#' @noRd
+.check_declared_columns <- function(data, verb, ...) {
+  .refuse_duplicate_names(data, verb)
+  declared <- list(...)
+  declared <- declared[lengths(declared) > 0L]
+  missing_cols <- vapply(names(declared), function(role) {
+    absent <- setdiff(declared[[role]], names(data))
+    if (length(absent) == 0L) "" else
+      sprintf("`%s` (%s)", role, paste(absent, collapse = ", "))
+  }, character(1))
+  missing_cols <- missing_cols[nzchar(missing_cols)]
+  if (length(missing_cols) == 0L) return(invisible(NULL))
+  stop(errorCondition(
+    sprintf("%s: column(s) not found in the data: %s.", verb,
+            paste(missing_cols, collapse = "; ")),
+    class = "nestimate_bad_input", call = NULL
+  ))
+}
+
+# 0/1 columns beside a numeric column that is not a run of positions: an id left
+# undeclared. Read as wide, its values would become the network's states.
+#' @noRd
+.stop_undeclared_identifier <- function(data, method, action, actor, time,
+                                        session, order, codes, group,
+                                        state_cols, metadata_cols, cols,
+                                        format) {
+  sequence_methods <- c("relative", "frequency", "co_occurrence", "attention",
+                        "ngram", "gap", "reverse", "wtna", "wtna_cooccurrence")
+  if (!method %in% sequence_methods || !is.null(action) ||
+      !is.null(state_cols) || !is.null(cols) || !is.null(codes) ||
+      !identical(format, "auto")) {
+    return(invisible(NULL))
+  }
+  rest <- data[setdiff(names(data),
+                       c(actor, time, session, order, group, metadata_cols))]
+  if (ncol(rest) == 0L || !all(vapply(rest, is.numeric, logical(1)))) {
+    return(invisible(NULL))
+  }
+  binary <- vapply(rest, .is_binary_column, logical(1))
+  if (sum(binary) < 2L || all(binary) ||
+      length(.numeric_position_run(rest)) > 0L) {
+    return(invisible(NULL))
+  }
+  stop(errorCondition(
+    sprintf(paste0("build_network(): %s beside 0/1 columns would become states. ",
+                   "Set `actor` or `session` if it identifies the units, or ",
+                   "`codes`, `state_cols` or `metadata_cols`."),
+            paste(sprintf("`%s`", names(rest)[!binary]), collapse = ", ")),
+    class = "nestimate_bad_input", call = NULL
+  ))
+}
+
+#' @noRd
+.column_role_message <- function(text) {
+  cond <- simpleMessage(paste0("build_network(): ", text, "\n"))
+  class(cond) <- c("nestimate_column_role", class(cond))
+  message(cond)
+  invisible(NULL)
+}
+
+# In an event log an undeclared time or session column changes the result, so
+# the call says it went unused.
+#' @noRd
+.unused_role_notice <- function(data, action, time, session, declared,
+                                order = NULL) {
+  if (is.null(action)) return(invisible(NULL))
+  lower <- tolower(names(data))
+  unused <- c(
+    if (is.null(time)) names(data)[lower == "time"],
+    if (is.null(session)) names(data)[lower %in% c("session", "session_id")]
+  )
+  # a column declared under any other role is in use, whatever it is called
+  unused <- setdiff(unused, declared)
+  if (length(unused) == 0L) return(invisible(NULL))
+  ordered <- !is.null(time) || !is.null(order)
+  effects <- c(if (!ordered) "events are read in row order",
+               if (is.null(session)) "no session column splits them",
+               if (ordered && !is.null(session) && is.null(time)) "`order` sets the events' order")
+  roles <- c(if (is.null(time)) "`time`", if (is.null(session)) "`session`")
+  .column_role_message(sprintf(
+    "%s not used: %s. Set %s to use them, or list them in `metadata_cols`.",
+    paste(sprintf("`%s`", unused), collapse = ", "),
+    paste(effects, collapse = " and "), paste(roles, collapse = " or ")))
+}
+
+# A character column could hold states, so leaving one out of the sequence is
+# said aloud. A numeric column beside character states could not.
+#' @noRd
+.set_aside_notice <- function(data, cols, exclude) {
+  set_aside <- setdiff(names(data), c(cols, exclude))
+  if (length(set_aside) == 0L) return(invisible(NULL))
+  .column_role_message(sprintf(
+    paste0("setting %s aside as metadata, outside the numbered position ",
+           "columns. Name the column in `state_cols` to count it as a state."),
+    paste(sprintf("`%s`", set_aside), collapse = ", ")))
+}
+
+#' The unique largest run of numbered position names, when it is numeric
+#'
+#' Same naming rule as .categorical_covariates(): a shared prefix followed
+#' by a number. Returns the run's column names when the run has at least two
+#' columns, is larger than any other run, and every column in it is
+#' numeric or entirely missing, with at least one numeric column; otherwise
+#' character(0).
+#' @noRd
+.numeric_position_run <- function(data) {
+  nms <- names(data)
+  numbered <- grepl("[0-9]+$", nms)
+  if (!any(numbered)) return(character(0))
+  prefix <- sub("[0-9]+$", "", nms)
+  runs <- table(prefix[numbered])
+  if (max(runs) < 2L || sum(runs == max(runs)) > 1L) return(character(0))
+  run <- nms[numbered & prefix == names(runs)[which.max(runs)]]
+  numeric <- vapply(data[run], is.numeric, logical(1))
+  missing <- vapply(data[run], function(x) all(is.na(x)), logical(1))
+  if (any(numeric) && all(numeric | missing)) run else character(0)
+}
+
+#' Categorical columns that are covariates, not sequence positions
+#'
+#' Wide sequence positions are named as a run: a shared prefix followed by a
+#' number (T1, T2, ...; V1, V2, ...; 1, 2, ...). When the categorical
+#' columns contain one such run that is larger than any other, its columns
+#' are the positions and every other categorical column (an outcome, a
+#' course, a group label) is a covariate. Nothing is reassigned when no run
+#' of at least two columns exists or when two runs tie. Names, not values,
+#' decide: a position whose states occur nowhere else (a constant first
+#' state, a terminal state) looks exactly like a covariate by its values.
+#'
+#' @param data Candidate state columns of a wide data frame.
+#' @return Character vector of covariate column names (possibly empty).
+#' @noRd
+.categorical_covariates <- function(data) {
+  positions <- .categorical_positions(data)
+  if (length(positions) == 0L) return(character(0))
+  is_cat <- vapply(data, \(x) is.character(x) || is.factor(x) ||
+                     all(is.na(x)), logical(1))
+  setdiff(names(data)[is_cat], positions)
+}
+
+# The unique largest run of numbered categorical columns; character(0) if none.
+#' @noRd
+.categorical_positions <- function(data) {
+  # an all-missing column (logical NA) is an unobserved position, not a
+  # covariate, so it must not break the run of position names
+  is_cat <- vapply(data, \(x) is.character(x) || is.factor(x) ||
+                     all(is.na(x)), logical(1))
+  if (sum(is_cat) < 2L) return(character(0))
+  nms <- names(data)
+  numbered <- grepl("[0-9]+$", nms)
+  prefix <- sub("[0-9]+$", "", nms)
+  # W0_T1, W1_T1, ... from .prepare_onehot() are one run of positions: windows
+  # of different lengths must not read as competing runs.
+  prefix[grepl("^W[0-9]+_T[0-9]+$", nms)] <- "W_T"
+  runs <- table(prefix[is_cat & numbered])
+  if (length(runs) == 0L || max(runs) < 2L ||
+      sum(runs == max(runs)) > 1L) {
+    return(character(0))
+  }
+  nms[is_cat & numbered & prefix == names(runs)[which.max(runs)]]
+}
+
+# Validate build_network()'s `scaling`.
+#' @noRd
+.check_scaling <- function(scaling) {
+  if (!is.null(scaling)) {
+    valid_scaling <- c("minmax", "max", "rank", "normalize")
+    bad <- setdiff(scaling, valid_scaling)
+    if (length(bad) > 0) {
+      stop(errorCondition(paste0(
+        "Unknown scaling method(s): ", paste(bad, collapse = ", "),
+        ". Options: ", paste(valid_scaling, collapse = ", ")),
+        class = "nestimate_bad_input", call = NULL))
+    }
+  }
+  invisible(NULL)
+}
+
+# Scale and threshold a fitted network's weights as build_network() does
+# (scaling first, then |w| < threshold set to 0) and rebuild its edges.
+#' @noRd
+.reshape_weights <- function(net, scaling = NULL, threshold = 0) {
+  .check_scaling(scaling)
+  .assert("`threshold` must be a single number of at least 0" =
+              is.numeric(threshold) && length(threshold) == 1L &&
+              threshold >= 0)
+  if (is.null(scaling) && threshold == 0) return(net)
+  W <- net$weights
+  if (!is.null(scaling)) {
+    W <- .apply_scaling(W, scaling,
+                        include_zeros = .scaling_includes_zeros(net$method))
+  }
+  if (threshold > 0) W[abs(W) < threshold] <- 0
+  net$weights <- W
+  net$edges <- .extract_edges_from_matrix(W, directed = net$directed)
+  net$n_edges <- nrow(net$edges)
+  net$scaling <- scaling
+  net$threshold <- threshold
+  net
+}
+
+
+# Drawing defaults a network carries for cograph::splot() (its rendering
+# contract, x$meta$splot); arguments given to splot() override them. A latency
+# network's mean weights crowd near the top of [floor, 1], so widths drawn in
+# proportion to the weight look alike; by rank they spread over the edges.
+#' @noRd
+.splot_contract <- function(method) {
+  if (identical(method, "latency")) {
+    list(splot = list(defaults = list(edge_scale_mode = "rank")))
+  }
 }

@@ -40,17 +40,28 @@
 }
 
 #' Prepare wide sequence data with tna-compatible sequence options
+#'
+#' @param end_column `"always"` appends a column for `end_state`; `"needed"`
+#'   appends it only when a row fills the last column, as tna's
+#'   `create_seqdata()` does. The column is empty for every other method, so
+#'   only the n-gram windows, which run over the columns, read the difference.
 #' @noRd
 .prepare_sequence_wide <- function(data, id = NULL, cols = NULL,
                                    alphabet = NULL, concat = 1L,
-                                   begin_state = NULL, end_state = NULL) {
+                                   begin_state = NULL, end_state = NULL,
+                                   end_column = c("always", "needed")) {
+  end_column <- match.arg(end_column)
   state_cols <- .select_state_cols(data, id, cols)
   missing_cols <- setdiff(state_cols, names(data))
   if (length(missing_cols) > 0) {
-    stop("Columns not found: ", paste(missing_cols, collapse = ", "))
+    stop(errorCondition(
+      paste0("Columns not found: ", paste(missing_cols, collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (length(state_cols) < 1L) {
-    stop("At least 1 state column is required for wide format.")
+    stop(errorCondition(
+      "At least 1 state column is required for wide format.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   mat <- as.matrix(data[, state_cols, drop = FALSE])
@@ -65,7 +76,9 @@
 
   concat <- as.integer(concat %||% 1L)
   if (length(concat) != 1L || is.na(concat) || concat < 1L) {
-    stop("'concat' must be a positive integer.", call. = FALSE)
+    stop(errorCondition(
+      "'concat' must be a positive integer.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (concat > 1L && nrow(mat) > 0L) {
     n <- nrow(mat)
@@ -96,8 +109,11 @@
   if (!is.null(end_state) && nrow(mat) > 0L) {
     end_state <- as.character(end_state)[1L]
     last_obs <- max.col(!is.na(mat), ties.method = "last")
-    mat <- cbind(mat, NA_character_)
-    has_obs <- rowSums(!is.na(mat[, -ncol(mat), drop = FALSE])) > 0L
+    has_obs <- rowSums(!is.na(mat)) > 0L
+    # max.col() puts an empty row at the last column, as in tna.
+    if (identical(end_column, "always") || any(last_obs == ncol(mat))) {
+      mat <- cbind(mat, NA_character_)
+    }
     idx <- cbind(which(has_obs), last_obs[has_obs] + 1L)
     mat[idx] <- end_state
     alphabet <- c(alphabet, end_state)
@@ -114,10 +130,14 @@
   type <- match.arg(type)
   x <- try(data.matrix(data), silent = TRUE)
   if (inherits(x, "try-error")) {
-    stop("'data' must be coercible to a numeric matrix.", call. = FALSE)
+    stop(errorCondition(
+      "'data' must be coercible to a numeric matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (nrow(x) != ncol(x) || nrow(x) < 1L) {
-    stop("'data' must be a square matrix.", call. = FALSE)
+    stop(errorCondition(
+      "'data' must be a square matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (is.null(colnames(x))) {
     dimnames(x) <- list(as.character(seq_len(ncol(x))),
@@ -128,15 +148,17 @@
   if (type == "relative") {
     rs <- rowSums(x)
     if (!all(rs > 0)) {
-      stop("At least one element of each row of 'data' must be positive.",
-           call. = FALSE)
+      stop(errorCondition(
+        "At least one element of each row of 'data' must be positive.",
+        class = "nestimate_bad_input", call = NULL))
     }
     x <- x / rs
   } else {
     xi <- as.integer(x)
     if (!all(x == xi) || any(x < 0)) {
-      stop("All elements of 'data' must be non-negative integers.",
-           call. = FALSE)
+      stop(errorCondition(
+        "All elements of 'data' must be non-negative integers.",
+        class = "nestimate_bad_input", call = NULL))
     }
     x[] <- xi
   }
@@ -169,19 +191,19 @@
 #' @noRd
 .count_transitions <- function(data,
                                format = "auto",
-                               action = "Action",
+                               action = NULL,
                                id = NULL,
-                               time = "Time",
+                               time = NULL,
                                cols = NULL,
                                alphabet = NULL,
                                weighted = FALSE,
                                concat = 1L,
                                begin_state = NULL,
                                end_state = NULL) {
-  stopifnot(is.data.frame(data))
+  .assert_frame(data)
 
   if (format == "auto") {
-    format <- if (action %in% names(data)) "long" else "wide"
+    format <- .format_from_action(action, data)
   }
 
   if (format == "wide") {
@@ -255,6 +277,8 @@
     }
     nbins <- n_states * n_states
 
+    # Loop kept: it runs over pairs of columns (window positions), not rows;
+    # each pass is one vectorised tabulate() into the same accumulator.
     for (i in seq_len(q)) {
       j_idx <- seq((i - 1L) * effective_window + 1L,
                    i * effective_window)
@@ -327,17 +351,21 @@
 #'
 #' @importFrom data.table setDT setorderv
 #' @noRd
-.count_transitions_long <- function(data, action = "Action", id = NULL,
-                                    time = "Time", alphabet = NULL,
+.count_transitions_long <- function(data, action = NULL, id = NULL,
+                                    time = NULL, alphabet = NULL,
                                     weighted = FALSE, begin_state = NULL,
                                     end_state = NULL) {
-  if (!action %in% names(data)) {
-    stop("Action column '", action, "' not found in data.")
+  if (is.null(action) || !action %in% names(data)) {
+    stop(errorCondition(
+      paste0("Action column '", action %||% "NULL", "' not found in data."),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.null(id)) {
     missing_ids <- setdiff(id, names(data))
     if (length(missing_ids) > 0) {
-      stop("ID column(s) not found: ", paste(missing_ids, collapse = ", "))
+      stop(errorCondition(
+        paste0("ID column(s) not found: ", paste(missing_ids, collapse = ", ")),
+        class = "nestimate_bad_input", call = NULL))
     }
   }
 
@@ -350,7 +378,7 @@
   data.table::set(dt, j = ".orig_row", value = seq_len(nrow(dt)))
 
   # Order by id + time + original row order
-  order_cols <- c(id, if (time %in% names(dt)) time, ".orig_row")
+  order_cols <- c(id, intersect(time, names(dt)), ".orig_row")
   data.table::setorderv(dt, order_cols)
 
   action_col <- action
@@ -469,9 +497,9 @@
 #' @noRd
 .compute_initial_probs <- function(data, states,
                                     format = "wide",
-                                    action = "Action",
+                                    action = NULL,
                                     id = NULL,
-                                    time = "Time",
+                                    time = NULL,
                                     cols = NULL,
                                     concat = 1L,
                                     begin_state = NULL,
@@ -490,7 +518,7 @@
     dt <- data.table::as.data.table(data)
     data.table::set(dt, j = action, value = .clean_states(as.character(dt[[action]])))
     data.table::set(dt, j = ".orig_row", value = seq_len(nrow(dt)))
-    order_cols <- c(id, if (time %in% names(dt)) time, ".orig_row")
+    order_cols <- c(id, intersect(time, names(dt)), ".orig_row")
     data.table::setorderv(dt, order_cols)
     if (is.null(id)) {
       vals <- dt[[action]]
@@ -529,11 +557,18 @@
 
 #' Frequency estimator: raw transition counts
 #' @noRd
+# The format of a frame when none is given: an event log only if the caller named
+# its action column.
+#' @noRd
+.format_from_action <- function(action, data) {
+  if (!is.null(action) && action %in% names(data)) "long" else "wide"
+}
+
 .estimator_frequency <- function(data,
                                  format = "auto",
-                                 action = "Action",
+                                 action = NULL,
                                  id = NULL,
-                                 time = "Time",
+                                 time = NULL,
                                  cols = NULL,
                                  codes = NULL,
                                  window_size = 3L,
@@ -566,7 +601,7 @@
   )
   states <- rownames(freq_mat)
   resolved_format <- if (format == "auto") {
-    if (action %in% names(data)) "long" else "wide"
+    .format_from_action(action, data)
   } else format
   initial <- .compute_initial_probs(
     data, states, format = resolved_format,
@@ -588,9 +623,9 @@
 #' @noRd
 .estimator_relative <- function(data,
                                 format = "auto",
-                                action = "Action",
+                                action = NULL,
                                 id = NULL,
-                                time = "Time",
+                                time = NULL,
                                 cols = NULL,
                                 codes = NULL,
                                 window_size = 1L,
@@ -634,7 +669,7 @@
   rel_mat[nonzero, ] <- rel_mat[nonzero, ] / row_sums[nonzero]
 
   resolved_format <- if (format == "auto") {
-    if (action %in% names(data)) "long" else "wide"
+    .format_from_action(action, data)
   } else format
   initial <- .compute_initial_probs(
     data, states, format = resolved_format,
@@ -658,16 +693,20 @@
 #' if both positions have non-NA states, the co-occurrence count is incremented
 #' for both (from, to) and (to, from). This matches tna::ctna() semantics.
 #'
-#' When the input is one-hot binary data (all values 0/1), automatically
-#' uses crossprod-based co-occurrence counting instead. This means
-#' \code{method = "cna"} works for both sequence and one-hot data.
+#' One-hot data is read only when declared (`format = "onehot"` or `codes`);
+#' 0/1 columns are otherwise positions whose states are 0 and 1.
+#'
+#' `type = "relative"` row-normalises the counts on every route, as the one-hot
+#' route always did; each cell is then its own edge, so the network is
+#' directed. The windowed sequences a clustering of a one-hot network rebuilds
+#' from count the same pairs as the one-hot rows, so they normalise the same.
 #'
 #' @noRd
 .estimator_co_occurrence <- function(data,
                                      format = "auto",
-                                     action = "Action",
+                                     action = NULL,
                                      id = NULL,
-                                     time = "Time",
+                                     time = NULL,
                                      cols = NULL,
                                      codes = NULL,
                                      window_size = 3L,
@@ -678,44 +717,32 @@
                                      concat = 1L,
                                      begin_state = NULL,
                                      end_state = NULL,
+                                     type = "frequency",
                                      ...) {
+  if (!(is.character(type) && length(type) == 1L &&
+        type %in% c("frequency", "relative"))) {
+    stop(errorCondition(
+      "`type` must be \"frequency\" or \"relative\" for co-occurrence.",
+      class = "nestimate_bad_input", call = NULL))
+  }
   if (is.matrix(data)) {
     cooc_mat <- .transition_matrix_input(data, type = "co_occurrence")
     return(list(matrix = cooc_mat, nodes = rownames(cooc_mat),
                 directed = FALSE, cleaned_data = NULL))
   }
-  stopifnot(is.data.frame(data))
+  .assert_frame(data)
 
-  if (format == "auto") {
-    format <- if (action %in% names(data)) "long" else "wide"
+  # Before the format: a one-hot column may be called "Action".
+  if (identical(format, "onehot") || !is.null(codes)) {
+    return(.estimator_wtna_core(
+      data, codes = codes, window_size = window_size,
+      mode = mode, actor = actor,
+      wtna_method = "cooccurrence", type = type, ...
+    ))
   }
 
-  # One-hot binary input detection for wide format
-  if (format == "wide") {
-    # If codes explicitly provided, treat as one-hot
-    if (!is.null(codes)) {
-      return(.estimator_wtna_core(
-        data, codes = codes, window_size = window_size,
-        mode = mode, actor = actor,
-        wtna_method = "cooccurrence", ...
-      ))
-    }
-
-    # Auto-detect: check if all state columns are binary 0/1
-    state_cols <- .select_state_cols(data, c(id, actor), cols)
-    is_binary <- length(state_cols) >= 2L && all(vapply(
-      data[, state_cols, drop = FALSE],
-      function(x) is.numeric(x) && all(x[!is.na(x)] %in% c(0, 1)),
-      logical(1)
-    ))
-
-    if (is_binary) { # nocov start
-      return(.estimator_wtna_core(
-        data, codes = state_cols, window_size = window_size,
-        mode = mode, actor = actor,
-        wtna_method = "cooccurrence", ...
-      )) # nocov end
-    }
+  if (format == "auto") {
+    format <- .format_from_action(action, data)
   }
 
   # Sequence co-occurrence (column-pair counting)
@@ -731,10 +758,17 @@
     ) # nocov end
   }
 
+  relative <- identical(type, "relative")
+  if (relative) {
+    row_totals <- rowSums(cooc_mat)
+    row_totals[row_totals == 0] <- 1
+    cooc_mat <- cooc_mat / row_totals
+  }
+
   list(
     matrix = cooc_mat,
     nodes = rownames(cooc_mat),
-    directed = FALSE,
+    directed = relative,
     cleaned_data = data
   )
 }
@@ -785,6 +819,7 @@
       seq_lengths <- rowSums(!is.na(mat))
     }
 
+    # Loop kept: over column pairs within a window, accumulating in place.
     for (i in seq_len(q + 1L)) {
       j_idx <- seq((i - 1L) * effective_window + 1L,
                    min(nc, i * effective_window))
@@ -825,6 +860,8 @@
   # Accumulate counts across column pairs
   counts <- integer(nbins)
 
+  # Loop kept: over column pairs; materialising all pairs at once would
+  # need nrow x ncol^2 / 2 cells.
   for (i in seq_len(nc - 1L)) {
     col_i <- int_mat[, i]
     for (j in seq(i + 1L, nc)) {
@@ -870,12 +907,14 @@
 #' Converts to wide-like structure per group, then counts column-pair
 #' co-occurrences.
 #' @noRd
-.count_cooccurrence_long <- function(data, action = "Action", id = NULL,
-                                     time = "Time", alphabet = NULL,
+.count_cooccurrence_long <- function(data, action = NULL, id = NULL,
+                                     time = NULL, alphabet = NULL,
                                      weighted = FALSE, begin_state = NULL,
                                      end_state = NULL) {
-  if (!action %in% names(data)) {
-    stop("Action column '", action, "' not found in data.")
+  if (is.null(action) || !action %in% names(data)) {
+    stop(errorCondition(
+      paste0("Action column '", action %||% "NULL", "' not found in data."),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   dt <- data.table::as.data.table(data)
@@ -887,7 +926,7 @@
   data.table::set(dt, j = ".orig_row", value = seq_len(nrow(dt)))
 
   # Order by id + time + original row order
-  order_cols <- c(id, if (time %in% names(dt)) time, ".orig_row")
+  order_cols <- c(id, intersect(time, names(dt)), ".orig_row")
   data.table::setorderv(dt, order_cols)
 
   # Build group key
@@ -1007,10 +1046,12 @@
 
   # Build time matrix
   if (!is.null(time_matrix)) {
-    stopifnot(nrow(time_matrix) == nr, ncol(time_matrix) == nc)
+    .assert("`time_matrix` must have the dimensions of the sequence data" =
+              nrow(time_matrix) == nr && ncol(time_matrix) == nc)
     tmat <- time_matrix
   } else if (!is.null(duration)) {
-    stopifnot(length(duration) == nc)
+    .assert("`duration` must hold one value per position" =
+              length(duration) == nc)
     cum_time <- cumsum(duration)
     tmat <- matrix(rep(cum_time, each = nr), nr, nc)
   } else {
@@ -1028,6 +1069,8 @@
   # Accumulate weighted counts
   counts <- numeric(n_states * n_states)
 
+  # Loop kept: over column pairs; each pass is vectorised over rows and
+  # calls the user's `decay` once, as its contract states.
   for (i in seq_len(nc)) {
     for (j in seq_len(nc)) {
       if (i == j) next
@@ -1043,6 +1086,14 @@
       fi <- col_i[valid]
       tj <- col_j[valid]
       d <- decay(tmat[valid, i], tmat[valid, j], lambda)
+      # a decay that returns one value for all pairs failed inside tapply()
+      if (length(d) != length(fi)) {
+        stop(errorCondition(sprintf(paste0(
+          "`decay` must return one weight per pair of positions: it was ",
+          "given %d pairs and returned %d value(s)."),
+          length(fi), length(d)),
+          class = "nestimate_bad_input", call = NULL))
+      }
 
       pair_idx <- (fi - 1L) * n_states + tj
       agg <- tapply(d, pair_idx, sum)
@@ -1065,14 +1116,16 @@
 #'
 #' Converts to per-group wide format, then applies attention counting.
 #' @noRd
-.count_attention_long <- function(data, action = "Action", id = NULL,
-                                   time = "Time", lambda = 1,
+.count_attention_long <- function(data, action = NULL, id = NULL,
+                                   time = NULL, lambda = 1,
                                    direction = "forward", decay = NULL,
                                    time_matrix = NULL, duration = NULL,
                                    alphabet = NULL, begin_state = NULL,
                                    end_state = NULL) {
-  if (!action %in% names(data)) {
-    stop("Action column '", action, "' not found in data.")
+  if (is.null(action) || !action %in% names(data)) {
+    stop(errorCondition(
+      paste0("Action column '", action %||% "NULL", "' not found in data."),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   dt <- data.table::as.data.table(data)
@@ -1081,7 +1134,7 @@
   data.table::set(dt, j = action, value = .clean_states(as.character(dt[[action]])))
 
   # Order by id + time
-  order_cols <- c(id, if (time %in% names(dt)) time)
+  order_cols <- c(id, intersect(time, names(dt)))
   if (length(order_cols) > 0) {
     data.table::setorderv(dt, order_cols)
   }
@@ -1116,6 +1169,8 @@
   counts <- numeric(n_states * n_states)
 
   groups <- split(dt, dt[[grp_col]])
+  # Loop kept: `decay` is a user function with no vectorisation contract,
+  # so it is called once per pair of events, in a fixed order.
   for (g in groups) {
     a <- g[[action_col]]
     if (!is.null(begin_state)) a <- c(as.character(begin_state)[1L], a)
@@ -1124,7 +1179,7 @@
     if (n < 2L) next
 
     # Time positions
-    if (time %in% names(g)) {
+    if (!is.null(time) && time %in% names(g)) {
       t_pos <- as.numeric(g[[time]])
       if (!is.null(begin_state)) t_pos <- c(min(t_pos, na.rm = TRUE) - 1, t_pos)
       if (!is.null(end_state)) t_pos <- c(t_pos, max(t_pos, na.rm = TRUE) + 1)
@@ -1189,9 +1244,9 @@
 #' @noRd
 .estimator_attention <- function(data,
                                   format = "auto",
-                                  action = "Action",
+                                  action = NULL,
                                   id = NULL,
-                                  time = "Time",
+                                  time = NULL,
                                   cols = NULL,
                                   alphabet = NULL,
                                   concat = 1L,
@@ -1203,12 +1258,13 @@
                                   time_matrix = NULL,
                                   duration = NULL,
                                   ...) {
-  stopifnot(is.data.frame(data))
-  stopifnot(is.numeric(lambda), length(lambda) == 1, lambda > 0)
+  .assert_frame(data)
+  .assert("`lambda` must be a single positive number" =
+            is.numeric(lambda) && length(lambda) == 1 && lambda > 0)
   direction <- match.arg(direction, c("forward", "backward", "both"))
 
   if (format == "auto") {
-    format <- if (action %in% names(data)) "long" else "wide" # nocov
+    format <- .format_from_action(action, data) # nocov
   }
 
   if (format == "wide") {
@@ -1271,7 +1327,9 @@
     }
 
     if (length(keep) < 2) {
-      stop("At least 2 numeric columns are required after cleaning.")
+      stop(errorCondition(
+        "At least 2 numeric columns are required after cleaning.",
+        class = "nestimate_bad_input", call = NULL))
     }
 
     mat <- as.matrix(data[, keep, drop = FALSE])
@@ -1293,7 +1351,9 @@
     }
 
     if (nrow(mat) < 3) {
-      stop("Fewer than 3 complete rows remain after removing NAs.")
+      stop(errorCondition(
+        "Fewer than 3 complete rows remain after removing NAs.",
+        class = "nestimate_bad_input", call = NULL))
     }
 
     # Drop zero-variance columns
@@ -1306,7 +1366,9 @@
     }
 
     if (ncol(mat) < 2) {
-      stop("At least 2 variable columns are required after cleaning.")
+      stop(errorCondition(
+        "At least 2 variable columns are required after cleaning.",
+        class = "nestimate_bad_input", call = NULL))
     }
 
     n <- nrow(mat)
@@ -1322,12 +1384,17 @@
                     cor_method = cor_method, input_type = input_type))
     }
     if (!isSymmetric(unname(data), tol = 1e-8)) {
-      stop("Matrix input must be symmetric.")
+      stop(errorCondition(
+        "Matrix input must be symmetric.",
+        class = "nestimate_bad_input", call = NULL))
     }
     if (is.null(n)) {
-      stop("Sample size 'n' is required when data is a matrix.")
+      stop(errorCondition(
+        "Sample size 'n' is required when data is a matrix.",
+        class = "nestimate_bad_input", call = NULL))
     }
-    stopifnot(is.numeric(n), length(n) == 1, n > 0)
+    .assert("`n` must be a single positive number" =
+              is.numeric(n) && length(n) == 1 && n > 0)
 
     if (input_type == "auto") {
       diag_vals <- diag(data)
@@ -1346,7 +1413,9 @@
     }
     mat <- NULL
   } else {
-    stop("data must be a data frame or a square symmetric matrix.")
+    stop(errorCondition(
+      "data must be a data frame or a square symmetric matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   list(S = S, n = n, mat = mat)
@@ -1407,24 +1476,28 @@
 
   rc <- rcond(S)
   if (rc < .Machine$double.eps) {
-    stop(
+    stop(errorCondition(paste0(
       "Correlation matrix is singular (p >= n or collinear variables). ",
-      "Use method = 'glasso' for regularised estimation.",
-      call. = FALSE
+      "Use method = 'glasso' for regularised estimation."),
+      class = "nestimate_bad_input", call = NULL)
     )
   }
   if (rc < 1e-12) {
-    warning(sprintf(
+    warning(warningCondition(paste0(sprintf(
       "Correlation matrix is near-singular (rcond = %.2e). ",
       rc
-    ), "Results may be numerically unstable. Consider method = 'glasso'.",
-    call. = FALSE)
+    ), "Results may be numerically unstable. Consider method = 'glasso'."),
+    class = "nestimate_near_singular", call = NULL))
   }
 
   # Math delegated to psychnets (max abs delta 5.6e-17 vs the former
   # solve(S) path; see delegation-baseline.R). The singularity guards
   # above stay Nestimate's own so the error surface is unchanged.
-  fit <- psychnets::pcor_network(cor_matrix = S, n = n_obs, threshold = 0)
+  # psychnets warns about the same near-singular matrix (`psychnet_singular`)
+  # that the guard above has already reported; one warning is enough.
+  fit <- withCallingHandlers(
+    psychnets::pcor_network(cor_matrix = S, n = n_obs, threshold = 0),
+    psychnet_singular = function(w) invokeRestart("muffleWarning"))
   Wi <- fit$precision
   pcor <- fit$weights
   pcor[abs(pcor) < threshold] <- 0
@@ -1450,7 +1523,9 @@
 .compute_lambda_path <- function(S, nlambda, lambda.min.ratio) {
   lambda_max <- max(abs(S[upper.tri(S)]))
   if (lambda_max <= 0) {
-    stop("All off-diagonal correlations are zero; nothing to regularise.")
+    stop(errorCondition(
+      "All off-diagonal correlations are zero; nothing to regularise.",
+      class = "nestimate_bad_input", call = NULL))
   }
   lambda_min <- lambda_max * lambda.min.ratio
   exp(seq(log(lambda_max), log(lambda_min), length.out = nlambda))
@@ -1489,11 +1564,15 @@
   n_obs <- prepared$n
   p <- ncol(S)
 
-  stopifnot(is.numeric(gamma), length(gamma) == 1, gamma >= 0)
-  stopifnot(is.numeric(nlambda), length(nlambda) == 1, nlambda >= 2)
-  stopifnot(is.numeric(lambda.min.ratio), lambda.min.ratio > 0,
-            lambda.min.ratio < 1)
-  stopifnot(is.logical(penalize.diagonal), length(penalize.diagonal) == 1)
+  .assert("`gamma` must be a single number of at least 0" =
+            is.numeric(gamma) && length(gamma) == 1 && gamma >= 0)
+  .assert("`nlambda` must be a single number of at least 2" =
+            is.numeric(nlambda) && length(nlambda) == 1 && nlambda >= 2)
+  .assert("`lambda.min.ratio` must be a number between 0 and 1" =
+            is.numeric(lambda.min.ratio) && all(lambda.min.ratio > 0) &&
+            all(lambda.min.ratio < 1))
+  .assert("`penalize.diagonal` must be TRUE or FALSE" =
+            is.logical(penalize.diagonal) && length(penalize.diagonal) == 1)
 
   # Math delegated to psychnets. Default branch is exact (max abs delta 0
   # on weights/precision/lambda/EBIC path); penalize.diagonal is within
@@ -1550,7 +1629,10 @@
 #'   }
 #' @noRd
 .prepare_ising_input <- function(data, id_col = NULL) {
-  stopifnot(is.data.frame(data))
+  # A fitted network stores its cleaned data as a numeric matrix; resamplers
+  # pass that back in, so accept it as well as a data frame.
+  if (is.matrix(data) && is.numeric(data)) data <- as.data.frame(data)
+  .assert_frame(data, what = "a data frame or a numeric matrix of 0/1 variables")
 
   # Exclude id columns and "rid"
 
@@ -1568,7 +1650,9 @@
   }
 
   if (length(keep) < 2L) {
-    stop("At least 2 numeric columns are required after cleaning.")
+    stop(errorCondition(
+      "At least 2 numeric columns are required after cleaning.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   mat <- as.matrix(data[, keep, drop = FALSE])
@@ -1590,7 +1674,9 @@
   }
 
   if (nrow(mat) < 3L) {
-    stop("Fewer than 3 complete rows remain after removing NAs.")
+    stop(errorCondition(
+      "Fewer than 3 complete rows remain after removing NAs.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # Drop zero-variance columns
@@ -1603,15 +1689,20 @@
   }
 
   if (ncol(mat) < 2L) {
-    stop("At least 2 variable columns are required after cleaning.")
+    stop(errorCondition(
+      "At least 2 variable columns are required after cleaning.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # Validate binary: all values must be 0 or 1
   unique_vals <- unique(as.vector(mat))
   if (!all(unique_vals %in% c(0, 1))) {
     bad <- setdiff(unique_vals, c(0, 1))
-    stop("Ising model requires binary (0/1) data. Found non-binary values: ",
-         paste(head(bad, 5), collapse = ", "))
+    stop(errorCondition(
+      paste0(
+        "Ising model requires binary (0/1) data. Found non-binary values: ",
+        paste(head(bad, 5), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   list(
@@ -1668,17 +1759,19 @@
                               rule = "AND",
                               ...) {
   if (!requireNamespace("glmnet", quietly = TRUE)) {
-    stop( # nocov start
+    stop(errorCondition(paste0( # nocov start
       "Package 'glmnet' is required for Ising model estimation. ",
-      "Install it with: install.packages('glmnet')",
-      call. = FALSE
-    ) # nocov end
+      "Install it with: install.packages('glmnet')"),
+      class = "nestimate_missing_package", call = NULL
+    )) # nocov end
   }
 
   # Validate parameters
-  stopifnot(is.numeric(gamma), length(gamma) == 1, gamma >= 0)
+  .assert("`gamma` must be a single number of at least 0" =
+            is.numeric(gamma) && length(gamma) == 1 && gamma >= 0)
   nlambda <- as.integer(nlambda)
-  stopifnot(is.integer(nlambda), length(nlambda) == 1, nlambda >= 2L)
+  .assert("`nlambda` must be a single whole number of at least 2" =
+            is.integer(nlambda) && length(nlambda) == 1 && nlambda >= 2L)
   rule <- match.arg(rule, c("AND", "OR"))
 
   # Prepare input: listwise NA removal and the binary (0/1) check
@@ -1705,4 +1798,24 @@
     n = prepared$n,
     p = prepared$p
   )
+}
+
+# The estimators' first check: `data` is a data frame. The result of prepare()
+# and a matrix handed to a sequence method used to stop here with the deparsed
+# "is.data.frame(data) is not TRUE"; both now say what to pass.
+.assert_frame <- function(data,
+                          what = "a data frame of sequences or an event log") {
+  if (inherits(data, "nestimate_data")) {
+    stop(errorCondition(paste0(
+      "`data` is the result of prepare(). build_network() prepares an event ",
+      "log itself: pass the data frame given to prepare(), with the same ",
+      "`action`, `actor`, `time`, `session` and `order`."),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  if (!is.data.frame(data)) {
+    stop(errorCondition(sprintf(
+      "`data` must be %s; got <%s>.", what, class(data)[1L]),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  invisible(data)
 }

@@ -6,7 +6,7 @@
 \alias{as_netobject.psychnet}
 \alias{as_netobject.cograph_network}
 \alias{as_netobject.default}
-\title{Coerce a network object to a Nestimate netobject}
+\title{Convert a network from another package to a netobject}
 \usage{
 as_netobject(x)
 
@@ -19,25 +19,64 @@ as_netobject(x)
 \method{as_netobject}{default}(x)
 }
 \arguments{
-\item{x}{A \code{psychnet} object, a \code{cograph_network}, or a
-\code{netobject}.}
+\item{x}{The network to convert: a \code{psychnet} object, a \code{cograph_network},
+a \code{netobject}, or a \code{tna} model or \code{group_tna} (package tna). Any other
+object raises an error.}
 }
 \value{
-A \code{c("netobject", "cograph_network")} object.
+A \code{netobject} (class \code{c("netobject", "cograph_network")}), read by
+the same verbs as one from \code{\link[=build_network]{build_network()}}; \code{\link[=validate_netobject]{validate_netobject()}}
+checks its structure. For a \code{group_tna}: a \code{netobject_group}, a named
+list with one such \code{netobject} per group.
 }
 \description{
-Promotes a \pkg{psychnets} result (class \code{c("psychnet",
-"cograph_network")}) or any bare \code{cograph_network} to the dual-class
-\code{c("netobject", "cograph_network")} used throughout Nestimate, so it
-dispatches to the package's verbs (\code{centrality()}, \code{plot()},
-bootstrap, reliability, ...). A \code{netobject} is returned unchanged.
+\code{as_netobject()} converts a \pkg{psychnets} result (class
+\code{c("psychnet", "cograph_network")}) or any bare \code{cograph_network} into the
+\code{c("netobject", "cograph_network")} object the rest of Nestimate reads, so
+it can be passed to \code{\link[=net_centrality]{net_centrality()}} and the other verbs that read a
+network. The resampling verbs (\code{\link[=bootstrap_network]{bootstrap_network()}},
+\code{\link[=network_reliability]{network_reliability()}}) need the source data, which a psychnets result
+does not carry, so build the network with \code{\link[=build_network]{build_network()}} for those. A
+\code{netobject} is returned unchanged.
 }
 \details{
-The psychnet method re-derives the integer-indexed edge table that Nestimate
-expects (psychnet stores character-labelled edges), preserves the estimator
-name in \code{$method}, and parks every psychnet-specific field - including
-the graphical-lasso \code{$kkt} optimality certificate - under
-\code{$meta$psychnet} so nothing is lost in translation.
+For a \code{psychnet}, the edge table is rebuilt with integer node indices (a
+\code{psychnet} stores character-labelled edges), the estimator name is kept
+in \code{method}, and every field specific to the \code{psychnet}, including the
+graphical-lasso \code{kkt} optimality certificate, is kept in the \code{psychnet}
+entry of \code{meta}, so nothing is lost in the conversion.
+
+For a bare \code{cograph_network}, the method is read from the \code{tna} entry of
+its \code{meta}; without one, a symmetric weight matrix is taken as
+\code{"co_occurrence"} and any other as \code{"relative"}. A missing \code{directed}
+field is read as \code{TRUE}. Numeric state codes in the stored data of a
+converted tna model are decoded to their labels.
+
+For a \code{tna} model (package tna), the network is rebuilt with
+\code{\link[=build_network]{build_network()}} from the sequences the model carries, with the method
+and the parameters stored in its attributes (\code{type}, \code{params}), and used
+only when the rebuilt weights equal the model's own. It then behaves as
+any network built from those sequences, in the resampling verbs too. A
+model that cannot be reproduced that way (scaled weights, no sequence
+data, or a type or parameter \code{\link[=build_network]{build_network()}} does not reproduce)
+becomes a network of its weights without sequence data: verbs that only
+read weights accept it, and verbs that resample or read sequences raise
+an error of class \code{nestimate_tna_unrebuilt} that names the reason. A pruned
+model keeps its data, and Nestimate reads the data: it converts to the
+full network, with a warning of class \code{nestimate_tna_pruned}. A
+\code{group_tna} gives a \code{netobject_group}, one network per group, named as
+the groups are. The covariates the model keeps become the network's
+metadata: \code{actor} is read from the metadata the model keeps
+(\code{attr(model$data, "meta")}, kept when the model is built from
+\code{tna::prepare_data()}); a model without it raises
+\code{nestimate_actor_missing}. Every verb
+that takes a network applies this conversion itself, so calling
+\code{as_netobject()} first is not needed.
+}
+\note{
+The \pkg{idiographic} package exports a function with the same
+name. With both packages attached, the one attached last masks the
+other; write \code{Nestimate::as_netobject()} to call this one.
 }
 \examples{
 net <- build_cor(data.frame(a = rnorm(50), b = rnorm(50), c = rnorm(50)))

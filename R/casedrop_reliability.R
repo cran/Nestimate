@@ -4,80 +4,163 @@
 # Answers: "How many cases can be dropped before the full set of edge
 # weights loses rank correlation with the original?"
 
-#' Edge-weight Case-dropping Stability
+#' Estimate the case-dropping stability of edge weights
 #'
-#' Computes a **CS-coefficient for the edge-weight vector** of a network:
-#' the maximum proportion of cases (rows of `x$data`) that can be dropped
-#' while the flattened edge-weight vector of the re-estimated network
-#' still correlates with the original above `threshold` in at least
-#' `certainty` of iterations.
+#' @description
+#' `casedrop_reliability()` measures how stable a network's edge weights are
+#' when cases are left out. It re-estimates the network on random subsets
+#' that drop each proportion in `drop_prop` of the cases, compares each
+#' re-estimated edge vector with the original, and reports a CS-coefficient
+#' for the edge weights: the largest proportion of cases that can be dropped
+#' while the correlation between the original and the re-estimated edge
+#' weights stays at or above `threshold` in at least `certainty` of the
+#' iterations (the case-dropping CS-coefficient of Epskamp, Borsboom & Fried,
+#' 2018, applied to the edge weights). Beside the correlation it records the
+#' mean, median and largest absolute change of the edge weights. The cases
+#' are the sequences of a transition network and the rows of the data
+#' otherwise. It takes a single network, or a `netobject_group` or an `mcml`,
+#' whose networks are assessed one by one.
 #'
-#' Complements [centrality_stability()]: that function asks whether
-#' centrality *rankings* are stable; this one asks whether the *edge-weight
-#' structure itself* is stable. For MCML-derived networks where each row
-#' of `$data` is one transition, this is case-dropping of **edges**.
+#' It complements [centrality_stability()]: that asks whether centrality
+#' *rankings* are stable, this asks whether the *edge-weight structure
+#' itself* is. For an `mcml` built from an edge list, where each row of the
+#' data is one transition, this is case-dropping of **edges**.
 #'
-#' @param x A `netobject`, `cograph_network`, `netobject_group`, or `mcml`.
-#'   For the group types this function iterates over each element and
-#'   returns a named list. For the \code{print()} and \code{plot()} methods: an object of class \code{net_casedrop_reliability} or \code{net_casedrop_reliability_group} (or its \code{summary()}).
-#' @param iter Integer. Iterations per drop proportion. Default `1000`.
-#' @param drop_prop Numeric vector of proportions to evaluate. Each entry
-#'   must lie strictly between 0 and 1. Default `seq(0.1, 0.9, by = 0.1)`. In \code{summary.net_casedrop_reliability_group()}: Drop proportion at which to report the four metrics (mean +/- sd per network). Must be one of the drop proportions the object was built with. Defaults to the object's median grid value (the stored grid is used, not an assumed `0.7`); pass an explicit value not in the grid to get an error listing the available proportions.
-#' @param threshold Numeric in `[0, 1]`. Minimum edge-vector correlation
-#'   for an iteration to count as stable. Default `0.7`.
-#' @param certainty Numeric in `[0, 1]`. Required fraction of iterations
-#'   whose correlation must exceed `threshold` for a drop proportion to
-#'   qualify. Default `0.95`.
-#' @param method Correlation method: `"pearson"` (weight magnitudes),
-#'   `"spearman"` (ranks, robust to scale), or `"kendall"`. Default
-#'   `"spearman"` because edge weights often span several orders of
-#'   magnitude and rank stability is the typical target.
-#' @param include_diag Logical. Include diagonal (self-loop) edges in the
-#'   edge vector. Default `FALSE`.
-#' @param seed Optional integer for reproducibility.
+#' The CS-coefficient is the largest proportion in `drop_prop` that passes,
+#' so it can only be one of the values tried. A smaller proportion need not
+#' have passed as well, so look at the correlation at every proportion, not
+#' only at the CS-coefficient: [summary()] gives its mean, median and
+#' quantiles (`q025`, `q975`) per proportion, and `plot()` draws it. A correlation near 1 can hide a
+#' large change in a few edges, which the largest absolute change
+#' (`max_abs_dev`) shows. Stability under case-dropping says the estimate
+#' does not rest on a few cases; it gives no interval for a single edge,
+#' which [bootstrap_network()] does.
 #'
-#' @return An object of class `net_casedrop_reliability` with:
+#' @param x The network: a `netobject` or `cograph_network` that carries its
+#'   data, or a `netobject_group` or `mcml`, whose networks (for an `mcml`, the
+#'   macro network and each cluster's) are assessed one by one. A `tna` model
+#'   or a `group_tna` (package tna) is first rebuilt as a network from its own
+#'   sequences (see [as_netobject()]). A network without data raises an error,
+#'   and one that rests on a single sequence, or one-hot data with no actor or
+#'   session, has no cases to drop and raises an error of class
+#'   `nestimate_single_sequence`. A network built with `method = "latency"`
+#'   raises an error of class `nestimate_latency_resampling`: latency
+#'   networks are not resampled. For the `print()` and `plot()` methods: the
+#'   result of `casedrop_reliability()` (for `print()`, also the `summary()` of
+#'   a group result).
+#' @param iter The number of random subsets drawn for each drop proportion,
+#'   at least 2. Default `1000`.
+#' @param drop_prop The proportions of cases to drop, each strictly between
+#'   0 and 1, in any order. Default `seq(0.1, 0.9, by = 0.1)`.
+#'   A proportion that drops no case of a small sample (`n * p < 1`) is
+#'   not run (its metrics are `NA`) and counts as not passing, with a
+#'   warning of class `nestimate_drop_prop_skipped`. For the `summary()` method of a group result: the one
+#'   proportion to report, which must be one of those the result was built
+#'   with; a value outside them raises an error listing the available ones.
+#'   Default `NULL` there, the middle proportion of the grid (the lower of
+#'   the two middle ones for an even number).
+#' @param threshold The lowest correlation between the original and the
+#'   re-estimated edge weights for an iteration to count as stable, between
+#'   0 and 1. Default `0.7`.
+#' @param certainty The share of iterations that must reach `threshold` for
+#'   a drop proportion to pass, between 0 and 1. Default `0.95`. It is the
+#'   share of all iterations: one in which the correlation is undefined (the
+#'   edge vector is constant in that subset), or in which the network could
+#'   not be re-estimated, counts as not reaching `threshold`.
+#' @param method The correlation: `"spearman"` (default) compares ranks, so
+#'   it is not affected by the scale of the weights, which often span
+#'   several orders of magnitude; `"pearson"` compares the weight
+#'   magnitudes; `"kendall"` is Kendall's tau.
+#' @param include_diag Whether self-loops are part of the edge vector.
+#'   Default `FALSE`.
+#' @param seed A number that makes the subsets reproducible. The session's
+#'   own random stream is left as it was. For a `netobject_group` or `mcml`, each network
+#'   is assessed from the same seed. Default `NULL`.
+#' @param target The cells compared. `"existing"` compares only the cells
+#'   that are non-zero in the original network; `"all"` compares every cell,
+#'   zeros included, so edges that appear once cases are dropped count.
+#'   `"auto"` (default) uses `"existing"` for unscaled and unthresholded
+#'   transition networks, where an absent transition cannot appear in a
+#'   subset, and `"all"` otherwise. `include_diag` applies to either.
+#' @param actor The column identifying the actor each sequence belongs to
+#'   (for example `"student_id"` for sessions nested in students), looked up
+#'   in the network's metadata or its wide sequence data, as in
+#'   [bootstrap_network()]. With it, whole actors are dropped; see *Nested
+#'   data and `actor`*. Several column names, outermost first, are nested
+#'   levels, of which the outermost is dropped. Default `NULL`: sequences
+#'   are dropped one by one. Available for transition networks (relative,
+#'   frequency, co-occurrence).
+#'
+#' @return A `net_casedrop_reliability` object. `print()` shows the
+#'   CS-coefficient and the mean and standard deviation of each metric at
+#'   each drop proportion; [summary()] returns that table in full, one row
+#'   per metric and drop proportion; `plot()` draws the metrics across the
+#'   drop proportions. A `netobject_group` or `mcml` gives a
+#'   `net_casedrop_reliability_group`, a named list of one result per
+#'   network: its `print()` gives each network's number of cases, number of
+#'   edges and CS-coefficient, its `summary()` one row per network at one
+#'   drop proportion, and its `plot()` one curve per network. The fields of
+#'   a single result:
 #' \describe{
-#'   \item{`cs`}{Scalar CS-coefficient - the maximum drop proportion for
-#'     which the edge-vector correlation remains >= `threshold` in at
-#'     least `certainty` of iterations. Zero if no proportion qualifies.}
-#'   \item{`summary`}{Tidy data frame, one row per metric by drop
-#'     proportion, with columns `metric` (`"mean_abs_dev"`,
-#'     `"median_abs_dev"`, `"correlation"`, `"max_abs_dev"`),
-#'     `drop_prop`, `mean`, `sd`, `median`, `mad`, `q025`, `q975`.}
-#'   \item{`metrics`}{Named list of four `iter` x `length(drop_prop)`
-#'     matrices, one per metric, holding the raw per-iteration values.}
-#'   \item{`correlations`}{`iter` x `length(drop_prop)` matrix of per-
-#'     iteration correlations (the `correlation` entry of `metrics`).}
+#'   \item{`cs`}{The CS-coefficient: the largest drop proportion at which
+#'     the correlation reaches `threshold` in at least `certainty` of the
+#'     iterations. `0` when no proportion passes; `NA` when the original
+#'     edge weights do not vary (constant up to rounding error, relative to
+#'     their size), so the correlation is undefined.}
+#'   \item{`summary`}{A data frame with one row per metric and drop
+#'     proportion: `metric` (`"mean_abs_dev"`, `"median_abs_dev"`,
+#'     `"correlation"`, `"max_abs_dev"`), `drop_prop`, and the `mean`, `sd`,
+#'     `median`, `mad`, `q025` and `q975` of the metric over the
+#'     iterations.}
+#'   \item{`metrics`}{The per-iteration values: a named list of four
+#'     matrices, one per metric, with one row per iteration and one column
+#'     per drop proportion.}
+#'   \item{`correlations`}{The same matrix as the `correlation` entry of
+#'     `metrics`.}
 #'   \item{`drop_prop`, `threshold`, `certainty`, `iter`, `method`,
-#'     `include_diag`}{Inputs.}
-#'   \item{`n_cases`}{Number of cases resampled from (sequences for
-#'     transition methods, rows of `$data` otherwise).}
-#'   \item{`n_edges`}{Length of the edge vector assessed.}
+#'     `include_diag`}{The settings used.}
+#'   \item{`n_cases`}{The number of cases resampled from: sequences for a
+#'     transition network (actors with `actor`), rows of the data
+#'     otherwise.}
+#'   \item{`actor`}{With `actor` only: the actor column(s).}
+#'   \item{`n_edges`}{The number of cells compared, set by `target` and
+#'     `include_diag`.}
 #' }
-#' A `netobject_group` or `mcml` input instead returns a
-#' `net_casedrop_reliability_group`: a named list of one result per
-#' constituent network.
+#' The resolved `target` is kept as the result's `target` attribute.
 #'
-#' When the original edge vector has zero variance a warning is issued and
-#' the object is returned with `cs = 0`, an empty `summary`, and all-`NA`
-#' metric matrices.
+#' When the original edge weights do not vary, a warning is given and the
+#' result has `cs = NA`, a `summary` whose statistics are `NA`, and metric
+#' matrices of `NA`.
 #'
 #' @details
-#' For each `drop_prop` p and each iteration, a size `n_cases * (1 - p)`
-#' subset of `$data` rows is selected **without replacement**, the network
-#' is re-estimated using the same method/scaling/threshold as the input,
-#' and the upper/lower-triangle (directed: all off-diagonal entries) of
-#' the new weight matrix is flattened and correlated with the
-#' corresponding vector of the original matrix. The correlation method
-#' defaults to Spearman for robustness to the wide dynamic range of
-#' transition probabilities.
+#' For each drop proportion \eqn{p} and each iteration, a subset of
+#' \eqn{n - \lfloor np \rfloor}{n - floor(np)} of the \eqn{n} cases is
+#' drawn **without replacement**, the network is re-estimated with the
+#' input's method, scaling and threshold, and the compared cells of the new
+#' weight matrix are set against the same cells of the original. For
+#' transition networks the per-sequence transition counts are computed once
+#' and summed over each subset; other networks are re-estimated from the
+#' subset of rows. A re-estimation that fails, or that loses a node (a
+#' variable constant in the subset), leaves the iteration without values;
+#' such iterations are counted in a warning of class
+#' `nestimate_resample_failed` and count as below `threshold`.
 #'
-#' Unlike bootstrap CIs, case-dropping does not estimate sampling variance
-#' and so does not rely on the i.i.d. assumption. This makes it the
-#' appropriate robustness check for **edgelist-derived** networks (where
-#' rows of `$data` lack actor grouping), since dropping rows at random is
-#' a well-posed operation regardless of within-actor correlation.
+#' With `target = "auto"`, unscaled and unthresholded transition networks
+#' compare only the existing edges: an absent transition cannot appear in a
+#' subset, and the fixed zeros would inflate the correlation. Association
+#' networks and scaled or thresholded networks compare all cells, because a
+#' zero original weight can become non-zero once cases are dropped; set
+#' `target = "existing"` to compare only the original edges there.
+#'
+#' @section Nested data and \code{actor}:
+#' Case-dropping drops cases at random, so it treats them as independent
+#' units. When the sequences are nested in actors (several sessions per
+#' person), the remaining sequences of an actor stand in for the dropped
+#' ones, and the CS-coefficient overstates the stability. With `actor`, a
+#' case is an actor: `drop_prop` is the proportion of actors dropped, and
+#' all sequences of a dropped actor leave together, as in
+#' `tna::estimate_cs(actor = )`. With one sequence per actor the result is
+#' that of `actor = NULL`. Raises `nestimate_actor_missing` when the `actor` column is absent or incomplete, and `nestimate_actor_unsupported` when the network is not a transition network.
 #'
 #' @seealso [centrality_stability()], [bootstrap_network()].
 #'
@@ -89,7 +172,7 @@
 #'   V3 = sample(LETTERS[1:4], 30, TRUE)
 #' )
 #' net <- build_network(seqs, method = "relative")
-#' es  <- casedrop_reliability(net, iter = 50, drop_prop = c(0.1, 0.3, 0.5),
+#' es  <- casedrop_reliability(net, iter = 20, drop_prop = c(0.1, 0.3, 0.5),
 #'                       seed = 1)
 #' print(es)
 #'
@@ -107,16 +190,26 @@ casedrop_reliability <- function(x,
                            certainty   = 0.95,
                            method      = c("spearman", "pearson", "kendall"),
                            include_diag = FALSE,
-                           seed        = NULL) {
+                           seed        = NULL,
+                           target      = c("auto", "existing", "all"),
+                           actor       = NULL) {
+  # a tna model or group_tna is rebuilt as a Nestimate network (R/tna_input.R)
+  x <- .tna_input(x, "casedrop_reliability()", need_data = TRUE,
+                  actor = actor)
+  .stop_latency_resampling(list(x), "casedrop_reliability()")
+  .stop_multilevel_resampling(list(x), "casedrop_reliability()")
+  target <- match.arg(target)
+  .check_permutation_block(actor, paired = FALSE)
 
   # ---- Dispatch for mcml / group inputs ----
   if (inherits(x, "mcml")) x <- as_tna(x)
   if (inherits(x, "netobject_group")) {
+    .stop_single_unit_group(x)
     out <- lapply(x, function(net) {
       casedrop_reliability(net, iter = iter, drop_prop = drop_prop,
                      threshold = threshold, certainty = certainty,
                      method = method, include_diag = include_diag,
-                     seed = seed)
+                     seed = seed, target = target, actor = actor)
     })
     class(out) <- c("net_casedrop_reliability_group", "list")
     return(out)
@@ -125,16 +218,21 @@ casedrop_reliability <- function(x,
     x <- .as_netobject(x)
   }
   if (!inherits(x, "netobject")) {
-    stop("'x' must be a netobject from build_network() (or an mcml / ",
-         "netobject_group that contains one).", call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "'x' must be a netobject from build_network() (or an mcml / ",
+        "netobject_group that contains one)."),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (is.null(x$data)) {
-    stop("netobject does not contain $data. Rebuild with build_network().",
-         call. = FALSE)
+    stop(errorCondition(
+      "netobject does not contain $data. Rebuild with build_network().",
+      class = "nestimate_bad_input", call = NULL))
   }
+  .stop_single_unit(x)
 
   # ---- Input validation ----
-  stopifnot(
+  .assert(
     is.numeric(iter), length(iter) == 1L, iter >= 2,
     is.numeric(drop_prop), all(drop_prop > 0), all(drop_prop < 1),
     is.numeric(threshold), length(threshold) == 1L,
@@ -146,18 +244,22 @@ casedrop_reliability <- function(x,
   iter <- as.integer(iter)
   method <- match.arg(method)
   if (!is.null(seed)) {
-    stopifnot(is.numeric(seed), length(seed) == 1L)
-    set.seed(seed)
+    .assert(is.numeric(seed), length(seed) == 1L)
+    .local_seed(seed)
   }
 
   # ---- Resolve estimator + reuse bootstrap precompute for transition methods ----
-  net_method <- .resolve_method_alias(x$method)
+  net_method <- .resampling_method(.resolve_method_alias(x$method), x$params)
+  # The scaling domain is the network's own: a wtna network resampled as
+  # counts still scales its non-zero cells only, as build_network() did
+  zeros_scaled <- .scaling_includes_zeros(.resolve_method_alias(x$method))
   states     <- x$nodes$label
   n_states   <- length(states)
   is_transition <- net_method %in% c("relative", "frequency", "co_occurrence")
-  is_relative   <- net_method == "relative"
+  is_relative   <- .counts_are_relative(net_method, x$params)
   scaling <- x$scaling
   thresh  <- x$threshold
+  if (!is_transition) .stop_block_unsupported(actor, net_method)
 
   # Original edge vector (flattened)
   idx_mask <- if (include_diag) {
@@ -167,16 +269,42 @@ casedrop_reliability <- function(x,
     diag(diag_mask) <- FALSE
     diag_mask
   }
+  if (target == "auto") {
+    target <- if (is_transition && is.null(scaling) && isTRUE(thresh == 0)) {
+      "existing"
+    } else {
+      "all"
+    }
+  }
+  idx_mask <- idx_mask & !is.na(x$weights)
+  if (target == "existing") idx_mask <- idx_mask & x$weights != 0
   orig_edges <- as.vector(x$weights[idx_mask])
-  if (stats::sd(orig_edges, na.rm = TRUE) == 0) {
-    warning("Original edge vector has zero variance; CS undefined.",
-            call. = FALSE)
-    empty <- matrix(NA_real_, iter, length(drop_prop))
+  # A layer combined by a mean, maximum, density, ... is refused by
+  # .precompute_per_sequence() below; refused here first, so a layer whose
+  # combined weights happen to be constant (a mean of ones) is not answered
+  # "CS undefined" instead.
+  aggregation <- .param_get(x$params, "aggregation", "sum")
+  if (is_transition && !identical(aggregation, "sum")) {
+    stop(errorCondition(sprintf(paste0(
+      "This network combines its transitions by method = \"%s\", so its ",
+      "weights are not counts; of the resampling verbs only ",
+      "bootstrap_network() reads it. Build the mcml with method = \"sum\" ",
+      "for the others."), aggregation),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  if (.is_constant_vector(orig_edges)) {
+    warning(warningCondition(
+      "Original edge vector has zero variance; CS undefined.",
+      class = "nestimate_constant_measure", call = NULL))
+    empty <- matrix(NA_real_, iter, length(drop_prop),
+                    dimnames = list(NULL, paste0("p", drop_prop)))
+    metrics <- list(mean_abs_dev = empty, median_abs_dev = empty,
+                    correlation = empty,  max_abs_dev = empty)
     result <- list(
-      cs            = 0,
-      summary       = data.frame(),
-      metrics       = list(mean_abs_dev = empty, median_abs_dev = empty,
-                           correlation = empty,  max_abs_dev = empty),
+      cs            = NA_real_,
+      # Same columns as a defined result, so print/summary/plot still work
+      summary       = .casedrop_summary(metrics, drop_prop),
+      metrics       = metrics,
       correlations  = empty,
       drop_prop     = drop_prop,
       threshold     = threshold,
@@ -188,12 +316,17 @@ casedrop_reliability <- function(x,
       n_edges       = length(orig_edges)
     )
     class(result) <- "net_casedrop_reliability"
+    attr(result, "target") <- target
     return(result)
   }
 
   # ---- Build-matrix closure: transition fast path or association slow path ----
   if (is_transition) {
-    trans_2d <- .precompute_per_sequence(x$data, net_method, x$params, states)
+    transition_data <- .resampling_transition_data(x$data, x$metadata, x$params)
+    # with `actor`, one row per actor: whole actors are dropped
+    trans_2d <- .actor_count_units(
+      x, .precompute_per_sequence(transition_data, net_method, x$params,
+                                  states), actor)
     n_cases  <- nrow(trans_2d)
 
     build_matrix <- function(idx) {
@@ -204,7 +337,10 @@ casedrop_reliability <- function(x,
         nz <- rs > 0
         mat[nz, ] <- mat[nz, ] / rs[nz]
       }
-      if (!is.null(scaling)) mat <- .apply_scaling(mat, scaling)
+      if (!is.null(scaling)) {
+        mat <- .apply_scaling(mat, scaling,
+                              include_zeros = zeros_scaled)
+      }
       if (thresh > 0) mat[abs(mat) < thresh] <- 0
       mat
     }
@@ -231,8 +367,14 @@ casedrop_reliability <- function(x,
         error = function(e) NULL
       )
       if (is.null(est)) return(NULL)
+      # a state lost to the subset (a column constant in it) leaves no network
+      # to compare: an unbuilt draw, which counts as below the threshold
+      if (!all(states %in% rownames(est$matrix))) return(NULL)
       mat <- est$matrix[states, states]
-      if (!is.null(scaling)) mat <- .apply_scaling(mat, scaling)
+      if (!is.null(scaling)) {
+        mat <- .apply_scaling(mat, scaling,
+                              include_zeros = zeros_scaled)
+      }
       if (thresh > 0) mat[abs(mat) < thresh] <- 0
       mat
     }
@@ -250,6 +392,21 @@ casedrop_reliability <- function(x,
   names(metrics) <- metric_names
 
   case_seq <- seq_len(n_cases)
+  n_failed <- 0L
+  n_tried <- 0L
+  # A proportion too small to drop one whole case is not run: its metrics
+  # stay NA and it counts as not passing, which is said rather than left to
+  # be found in the table.
+  not_run <- drop_prop[floor(n_cases * drop_prop) == 0L]
+  if (length(not_run) > 0L) {
+    warning(warningCondition(sprintf(paste0(
+      "casedrop_reliability(): drop_prop = %s drops no case out of %d, so ",
+      "it was not run; its metrics are NA and it counts as not passing."),
+      paste(not_run, collapse = ", "), n_cases),
+      class = "nestimate_drop_prop_skipped", call = NULL))
+  }
+  # Loops kept on purpose: the proportions and iterations draw from one
+  # random stream in order and fill pre-allocated matrices in place.
   for (p_idx in seq_len(n_prop)) {
     n_drop <- floor(n_cases * drop_prop[p_idx])
     if (n_drop == 0L || n_drop >= n_cases) next
@@ -259,7 +416,11 @@ casedrop_reliability <- function(x,
     for (it in seq_len(iter)) {
       idx <- sample(case_seq, keep_n, replace = FALSE)
       mat <- build_matrix(idx)
-      if (is.null(mat)) next
+      n_tried <- n_tried + 1L
+      if (is.null(mat)) {
+        n_failed <- n_failed + 1L
+        next
+      }
       sub_edges <- as.vector(mat[idx_mask])
       sim <- .network_similarity(orig_edges, sub_edges,
                                  metrics = c("mean_abs_diff",
@@ -273,13 +434,46 @@ casedrop_reliability <- function(x,
     }
   }
 
+  .warn_failed_resamples(n_failed, n_tried, "casedrop_reliability()",
+                         below_threshold = TRUE)
+
   # ---- Per-drop-proportion summary across iterations ----
-  summary_rows <- lapply(metric_names, function(nm) {
+  summary_df <- .casedrop_summary(metrics, drop_prop)
+
+  # ---- CS-coefficient: max drop_prop where corr certainty-fraction >= threshold ----
+  cs <- .calculate_cs(metrics$correlation, threshold, certainty, drop_prop)
+
+  result <- list(
+    cs            = cs,
+    summary       = summary_df,
+    metrics       = metrics,
+    correlations  = metrics$correlation,
+    drop_prop     = drop_prop,
+    threshold     = threshold,
+    certainty     = certainty,
+    iter          = iter,
+    method        = method,
+    include_diag  = include_diag,
+    n_cases       = n_cases,
+    n_edges       = length(orig_edges)
+  )
+  if (!is.null(actor)) result$actor <- actor
+  structure(result, class = "net_casedrop_reliability", target = target)
+}
+
+# One row per metric and drop proportion. Failed resamples are NA in
+# `metrics` and are left out; a proportion without any value (for example
+# when the CS-coefficient is undefined) gets NA statistics.
+#' @noRd
+.casedrop_summary <- function(metrics, drop_prop) {
+  rows <- lapply(names(metrics), function(nm) {
     m <- metrics[[nm]]
+    means <- colMeans(m, na.rm = TRUE)
+    means[is.nan(means)] <- NA_real_
     data.frame(
       metric    = nm,
       drop_prop = drop_prop,
-      mean      = colMeans(m, na.rm = TRUE),
+      mean      = means,
       sd        = apply(m, 2L, stats::sd,       na.rm = TRUE),
       median    = apply(m, 2L, stats::median,   na.rm = TRUE),
       mad       = apply(m, 2L, stats::mad,      na.rm = TRUE),
@@ -291,49 +485,43 @@ casedrop_reliability <- function(x,
       row.names = NULL
     )
   })
-  summary_df <- do.call(rbind, summary_rows)
-
-  # ---- CS-coefficient: max drop_prop where corr certainty-fraction >= threshold ----
-  prop_above <- apply(metrics$correlation, 2L, function(c) {
-    mean(c >= threshold, na.rm = TRUE)
-  })
-  qualifying <- which(prop_above >= certainty)
-  cs <- if (length(qualifying) > 0L) max(drop_prop[qualifying]) else 0
-
-  structure(
-    list(
-      cs            = cs,
-      summary       = summary_df,
-      metrics       = metrics,
-      correlations  = metrics$correlation,
-      drop_prop     = drop_prop,
-      threshold     = threshold,
-      certainty     = certainty,
-      iter          = iter,
-      method        = method,
-      include_diag  = include_diag,
-      n_cases       = n_cases,
-      n_edges       = length(orig_edges)
-    ),
-    class = "net_casedrop_reliability"
-  )
+  do.call(rbind, rows)
 }
 
 #' @rdname casedrop_reliability
-#' @param digits Digits to display. Default `3`.
-#' @param ... In \code{plot.net_casedrop_reliability()}, \code{plot.net_casedrop_reliability_group()}, \code{print.net_casedrop_reliability()}, \code{print.summary.net_casedrop_reliability_group()}, \code{summary.net_casedrop_reliability()} and \code{summary.net_casedrop_reliability_group()}: Additional arguments (ignored). In \code{print.net_casedrop_reliability_group()}: Ignored.
-#' @param object For the \code{summary()} method: an object of class \code{net_casedrop_reliability} or \code{net_casedrop_reliability_group}.
-#' @param combined When `TRUE` (default), all four metrics are shown in one ggplot via `facet_wrap(~ metric)`. When `FALSE`, returns a named list of four single-panel ggplots, one per metric.
-#' @param metric Which metric to plot. One of `"correlation"` (default), `"mean_abs_dev"`, `"median_abs_dev"`, `"max_abs_dev"`.
-#' @return In \code{print.net_casedrop_reliability()}: The input `x` invisibly.
-#' @return In \code{summary.net_casedrop_reliability()}: A tidy data frame with columns \code{metric}, \code{drop_prop}, \code{mean}, \code{sd} summarising edge-weight stability across case-dropping iterations.
-#' @return In \code{summary.net_casedrop_reliability_group()}: A data frame with one row per network containing `cor`, `mean_abs_dev`, `median_abs_dev`, `max_abs_dev` formatted as "mean +/- sd".
-#' @return In \code{plot.net_casedrop_reliability()}: A `ggplot` object, or a named list of four ggplots when `combined = FALSE`.
-#' @return In \code{plot.net_casedrop_reliability_group()}: A `ggplot` object.
+#' @param digits For the `print()` method of a single result: the decimal
+#'   places of the metric table. Default `3`.
+#' @param ... For the `print()`, `summary()` and `plot()` methods: ignored.
+#' @param object For the `summary()` methods: the result of
+#'   `casedrop_reliability()`.
+#' @param combined For the `plot()` method of a single result: `TRUE`
+#'   (default) draws the four metrics as panels of one plot; `FALSE` returns
+#'   a named list of four single-panel plots, one per metric.
+#' @param metric For the `plot()` method of a group result: the metric
+#'   drawn, `"correlation"` (default), `"mean_abs_dev"`, `"median_abs_dev"`
+#'   or `"max_abs_dev"`.
+#' @return The `print()` methods return their input invisibly. The
+#'   `summary()` method of a single result returns its `summary` field,
+#'   described above. The `summary()` method of
+#'   a group result returns a `summary.net_casedrop_reliability_group` data
+#'   frame with one row per network (named in the row names): `n_edges` and
+#'   the four metrics (`cor`, `mean_abs_dev`, `median_abs_dev`,
+#'   `max_abs_dev`) at the chosen drop proportion, each written as
+#'   `"mean +/- sd"`; its `print()` names that proportion. The `plot()`
+#'   methods return a `ggplot`; with `combined = FALSE`, the named list of
+#'   plots is returned invisibly. A single result is drawn as one panel per
+#'   metric, the mean across iterations as a line with a band of plus and
+#'   minus one standard deviation; a group result draws the chosen metric
+#'   with one line and band per network. On the correlation, a dashed line
+#'   marks `threshold`. A result whose CS-coefficient is undefined is drawn as a
+#'   panel that says so, and in a group such networks are left out and
+#'   named in the caption.
 #' @export
 print.net_casedrop_reliability <- function(x, digits = 3, ...) {
   cat(sprintf("Edge-weight Case-dropping Stability\n"))
-  cat(sprintf("  Cases (rows of $data) : %d\n", x$n_cases))
+  cat(sprintf("  Cases (resampled)     : %d%s\n", x$n_cases,
+              if (is.null(x$actor)) "" else
+                sprintf(" actors (%s)", x$actor[[1L]])))
   cat(sprintf("  Edges assessed        : %d%s\n", x$n_edges,
               if (!x$include_diag) " (diagonal excluded)" else ""))
   cat(sprintf("  Iterations / prop     : %d\n", x$iter))
@@ -356,7 +544,7 @@ print.net_casedrop_reliability <- function(x, digits = 3, ...) {
               paste(sprintf("%-11s", sprintf("p=%.1f", props)),
                     collapse = "  ")))
   show("mean_abs_dev",   "mean|diff|")
-  show("median_abs_dev", "MAD")
+  show("median_abs_dev", "median|diff|")
   show("correlation",    "cor")
   show("max_abs_dev",    "max|diff|")
   invisible(x)
@@ -395,11 +583,16 @@ summary.net_casedrop_reliability_group <- function(object,
     # Default to the object's actual middle grid point (no assumed 0.7).
     drop_prop <- grid[ceiling(length(grid) / 2)]
   }
-  stopifnot(is.numeric(drop_prop), length(drop_prop) == 1L)
+  .assert(is.numeric(drop_prop), length(drop_prop) == 1L)
   if (!any(abs(grid - drop_prop) < 1e-9)) {
-    stop("drop_prop = ", drop_prop, " is not in the object's grid. ",
-         "Available proportions: ", paste(grid, collapse = ", "),
-         call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "drop_prop = ",
+        drop_prop,
+        " is not in the object's grid. ",
+        "Available proportions: ",
+        paste(grid, collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
   fmt <- function(m, s) sprintf("%.3f +/- %.3f", m, s)
   one_row <- function(e) {
@@ -434,12 +627,9 @@ print.summary.net_casedrop_reliability_group <- function(x, ...) {
 }
 
 #' @rdname casedrop_reliability
-#' @section Methods:
-#' * \code{plot.net_casedrop_reliability()}: Plots the four model-level reliability metrics across drop proportions: `correlation`, `mean_abs_dev`, `median_abs_dev`, `max_abs_dev`. Each panel shows the per-iteration mean with a ribbon at mean +/- sd. The `correlation` panel includes a dashed horizontal line at the user's `threshold` (default 0.7).
-#' * \code{plot.net_casedrop_reliability_group()}: Overlay of per-cluster correlation curves across drop proportions. One colour per sub-network; ribbons show mean +/- sd across iterations. Dashed horizontal line marks the stability threshold (default 0.7).
 #' @export
 plot.net_casedrop_reliability <- function(x, combined = TRUE, ...) {
-  stopifnot(is.logical(combined), length(combined) == 1L)
+  .assert(is.logical(combined), length(combined) == 1L, !is.na(combined))
   df <- x$summary
   df$metric <- factor(df$metric,
                       levels = c("correlation", "mean_abs_dev",
@@ -486,6 +676,10 @@ plot.net_casedrop_reliability <- function(x, combined = TRUE, ...) {
                  x$cs, x$iter, x$n_edges)
   sub_title <- sprintf("Case-dropping on %d cases, %s correlation",
                        x$n_cases, x$method)
+  if (!any(is.finite(df$mean))) {
+    # Nothing to draw: say why instead of an empty or failing panel
+    return(.casedrop_undefined_plot(ttl))
+  }
 
   if (!combined) {
     levs <- levels(df$metric)
@@ -526,6 +720,20 @@ plot.net_casedrop_reliability_group <- function(x,
   })
   df <- do.call(rbind, rows)
   df$network <- factor(df$network, levels = names(x))
+  # Networks whose CS is undefined have no values to draw
+  undefined <- names(x)[!vapply(
+    names(x),
+    function(nm) any(is.finite(df$mean[df$network == nm])),
+    logical(1L)
+  )]
+  df <- df[is.finite(df$mean), , drop = FALSE]
+  if (!nrow(df)) {
+    return(.casedrop_undefined_plot("Edge-weight case-dropping reliability"))
+  }
+  undefined_note <- if (length(undefined)) {
+    paste0("Not shown (edge weights do not vary, CS undefined): ",
+           paste(undefined, collapse = ", "))
+  }
 
   # Use a discrete palette, recycling if there are many networks
   palette <- grDevices::hcl.colors(length(levels(df$network)), "Dynamic")
@@ -553,7 +761,8 @@ plot.net_casedrop_reliability_group <- function(x,
       colour = "Network", fill = "Network",
       title = "Edge-weight case-dropping reliability",
       subtitle = sprintf("Metric: %s; mean \u00b1 sd across iterations",
-                         metric)
+                         metric),
+      caption = undefined_note
     ) +
     ggplot2::theme_minimal(base_size = 12) +
     ggplot2::theme(
@@ -569,4 +778,18 @@ plot.net_casedrop_reliability_group <- function(x,
   }
 
   p
+}
+
+# A panel that states why there is nothing to draw
+#' @noRd
+.casedrop_undefined_plot <- function(title) {
+  ggplot2::ggplot() +
+    ggplot2::annotate(
+      "text", x = 0, y = 0, size = 4,
+      label = paste0("CS undefined: the edge weights of the original ",
+                     "network do not vary")
+    ) +
+    ggplot2::labs(title = title) +
+    ggplot2::theme_void(base_size = 12) +
+    ggplot2::theme(plot.title = ggplot2::element_text(face = "bold"))
 }

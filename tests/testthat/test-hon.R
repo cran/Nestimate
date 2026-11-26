@@ -426,7 +426,8 @@ test_that("build_hon default method is hon+", {
 
 test_that("build_hon rejects invalid method", {
   trajs <- list(c("A", "B", "C"))
-  expect_error(build_hon(trajs, method = "invalid"), "arg")
+  expect_error(build_hon(trajs, method = "invalid"), "should be one of",
+               class = "nestimate_bad_input")
 })
 
 # ===========================================================================
@@ -637,4 +638,52 @@ test_that("pathways.net_hon order parameter selects specific order", {
   hon <- build_hon(trajs, max_order = 3L, min_freq = 1L, method = "hon+")
   pw2 <- pathways(hon, order = 2L)
   expect_true(is.character(pw2))
+})
+
+# min_freq filtering matches pyHON (2026-10-27 review) --------------------
+
+test_that("fully filtered sources are not extension candidates", {
+  distr <- new.env(hash = TRUE, parent = emptyenv())
+  distr[[.hon_encode("B")]] <- c(C = 1)
+  distr[[.hon_encode(c("A", "B"))]] <- c(C = 1)
+  distr[[.hon_encode(c("X", "B"))]] <- numeric(0L)  # every count < min_freq
+  cache <- .hon_build_source_cache(distr)
+  expect_identical(.hon_get_extensions(.hon_encode("B"), 2L, cache),
+                   .hon_encode(c("A", "B")))
+})
+
+test_that("a first-order source with no surviving transition gets no rule", {
+  # D -> A occurs once; with min_freq = 2 D keeps no distribution
+  trajs <- list(c("A", "B", "C", "A", "B", "C"), c("A", "B", "C", "D", "A"))
+  rules <- .hon_extract_rules(trajs, max_order = 2L, min_freq = 2L)$rules
+  expect_false(.hon_encode("D") %in% ls(rules))
+  expect_true(.hon_encode("A") %in% ls(rules))
+})
+
+# BuildHON+ ExtendObservation (Saebi et al. 2020, Algorithm 1) extends the
+# suffix first when the source itself has no counts yet ("C[Source] = empty";
+# authors' code `len(Count[Source]) == 0`). Testing the suffix's count instead
+# left prefixes such as C -> D -> B without a distribution. The planted input
+# below is the one the authors' BuildRulesFastParameterFree.py was run on
+# (117 rules there; 112 before the fix).
+test_that("hon+ extends a prefix whose suffix was never extended", {
+  set.seed(1311)
+  paths <- lapply(seq_len(120L), \(i) Reduce(\(path, t) {
+    last <- paste(utils::tail(path, 2L), collapse = "")
+    c(path, if (last == "AB") "C" else if (last == "CB") "A" else
+      sample(c("A", "B", "C", "D"), 1L))
+  }, seq_len(10L), init = sample(c("A", "B", "C", "D"), 2L, replace = TRUE)))
+  fit <- build_hon(paths, max_order = 99L, min_freq = 2L, method = "hon+")
+  edges <- fit$ho_edges
+  expect_equal(nrow(edges), 117L)
+
+  cdb <- edges[edges$from == "C -> D -> B", ]
+  cdb <- cdb[order(cdb$to), ]
+  expect_equal(cdb$to, c("A", "B", "C", "D"))
+  expect_equal(cdb$count, c(7L, 7L, 5L, 2L))
+  expect_equal(cdb$probability, c(7, 7, 5, 2) / 21, tolerance = 1e-12)
+
+  accb <- edges[edges$path == "A -> C -> C -> B -> A", ]
+  expect_equal(accb$count, 7L)
+  expect_equal(accb$probability, 1)
 })

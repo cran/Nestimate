@@ -349,17 +349,18 @@ University of Eastern Finland<br><h4 class="author">Kamila Misiejuk</h4>
 FernUniversität in Hagen, Germany<br>
 
 
-<p><code>Nestimate</code> is a unified framework for estimating,
-validating, and comparing networks from sequential and cross-sectional
-data. It implements two complementary paradigms: <strong>Transition
-Network Analysis (TNA)</strong>, which models the relational dynamics of
-temporal processes as weighted directed networks using stochastic Markov
-models; and <strong>Psychological Network Analysis (PNA)</strong>, which
-estimates the conditional dependency structure among variables using
-regularized partial correlations and graphical models. Both paradigms
-share the same <code>build_network()</code> interface, the same
-validation engine (bootstrap, permutation, centrality stability), and
-the same output format — enabling researchers to apply a consistent
+<p><code>Nestimate</code> (Saqr et al., 2026) is a unified framework for
+estimating, validating, and comparing networks from sequential and
+cross-sectional data. It implements two complementary paradigms:
+<strong>Transition Network Analysis (TNA)</strong>, which models the
+relational dynamics of temporal processes as weighted directed networks
+using stochastic Markov models (Saqr et al., 2025c); and
+<strong>Psychological Network Analysis (PNA)</strong>, which estimates
+the conditional dependency structure among variables using regularized
+partial correlations and graphical models (Saqr et al., 2024). Both
+paradigms share the same <code>build_network()</code> interface, the
+same validation engine (bootstrap, permutation, centrality stability),
+and the same output format — enabling researchers to apply a consistent
 analytic workflow across fundamentally different data types.</p>
 <p>This vignette demonstrates both paradigms, covering network
 estimation, statistical validation, data-driven clustering, and group
@@ -377,22 +378,28 @@ governed by a stochastic process: the specific ways in which the system
 changes or evolves is rather random and therefore cannot be strictly
 determined. That is, the transitions are probabilistically dependent on
 preceding states — a method that assumes events are probabilistically
-dependent on the preceding ones.</p>
+dependent on the preceding ones. Modeling the temporal order of learning
+events has been used to study the temporal patterns of students’
+interactions and self-regulation (Saqr et al., 2019) and to map
+students’ self-regulated learning tactics (Peeters et al., 2020). In
+network science, temporal networks keep the timing and order of
+interactions as part of the network (Holme &amp; Saramäki, 2012; Holme,
+2015).</p>
 <p>The main principle of TNA is representing the transition matrix
 between events as a graph to take full advantage of graph theory
-potentials and the wealth of network analysis. TNA brings network
-measures at the node, edge, and graph level; pattern mining through
-dyads, triads, and communities; clustering of sub-networks into typical
-behavioral strategies; and rigorous statistical validation at each edge
-through bootstrapping, permutation, and case-dropping techniques. Such
-statistical rigor that brings validation and hypothesis testing at each
-step of the analysis offers a method for researchers to build, verify,
-and advance existing theories on the basis of a robust scientific
-approach.</p>
+potentials and the wealth of network analysis (Wasserman &amp; Faust,
+1994; Newman, 2018). TNA brings network measures at the node, edge, and
+graph level; pattern mining through dyads, triads, and communities;
+clustering of sub-networks into typical behavioral strategies; and
+rigorous statistical validation at each edge through bootstrapping,
+permutation, and case-dropping techniques. Such statistical rigor that
+brings validation and hypothesis testing at each step of the analysis
+offers a method for researchers to build, verify, and advance existing
+theories on the basis of a robust scientific approach.</p>
 <p>For a comprehensive introduction to TNA in learning analytics, see
-Saqr et al. (2025a) and Saqr (2024). For detailed tutorials on TNA
-clustering and heterogeneity analysis, see López-Pernas et
-al. (2025).</p>
+Saqr et al. (2025a, 2025c). For detailed tutorials on TNA clustering and
+heterogeneity analysis, see López-Pernas et al. (2025). TNA is also
+implemented in the R package tna (Tikka et al., 2025).</p>
 </div>
 <div id="data" class="section level2">
 <h2>Data</h2>
@@ -400,9 +407,10 @@ al. (2025).</p>
 interaction turns from 429 human-AI pair programming sessions across 34
 projects. Each row is a single turn, with <code>code</code> recording
 the interaction type, <code>session_id</code> identifying the session,
-and <code>timestamp</code> providing temporal ordering. For a detailed
-description of the dataset and coding scheme, see <a href="https://saqr.me/blog/2026/human-ai-interaction-cograph/">Saqr
-(2026)</a>.</p>
+and <code>timestamp</code> providing temporal ordering. Vibe coding,
+programming by conversation with an AI assistant (Sarkar &amp; Drosos,
+2025), has been studied with transition networks and sequence analysis
+(Saqr, Misiejuk, &amp; López-Pernas, 2026; Misiejuk et al., 2026).</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="fu">library</span>(Nestimate)</span>
 <span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a><span class="fu">head</span>(human_long)</span>
 <span id="cb1-3"><a href="#cb1-3" tabindex="-1"></a><span class="co">#&gt;   message_id   project   session_id  timestamp session_date      code</span></span>
@@ -462,47 +470,30 @@ probability of transitioning from <span class="math inline">\(v_i\)</span> to <s
 <span id="cb2-5"><a href="#cb2-5" tabindex="-1"></a><span class="co">#&gt; Transition Network (relative probabilities) [directed]</span></span>
 <span id="cb2-6"><a href="#cb2-6" tabindex="-1"></a><span class="co">#&gt;   Weights: [0.018, 0.620]  |  mean: 0.111</span></span>
 <span id="cb2-7"><a href="#cb2-7" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb2-8"><a href="#cb2-8" tabindex="-1"></a><span class="co">#&gt;   Weight matrix:</span></span>
-<span id="cb2-9"><a href="#cb2-9" tabindex="-1"></a><span class="co">#&gt;             Command Correct Frustrate Inquire Interrupt Refine Request Specify</span></span>
-<span id="cb2-10"><a href="#cb2-10" tabindex="-1"></a><span class="co">#&gt;   Command     0.235   0.088     0.055   0.066     0.035  0.038   0.155   0.280</span></span>
-<span id="cb2-11"><a href="#cb2-11" tabindex="-1"></a><span class="co">#&gt;   Correct     0.093   0.091     0.138   0.057     0.054  0.112   0.120   0.278</span></span>
-<span id="cb2-12"><a href="#cb2-12" tabindex="-1"></a><span class="co">#&gt;   Frustrate   0.103   0.115     0.176   0.075     0.047  0.171   0.111   0.125</span></span>
-<span id="cb2-13"><a href="#cb2-13" tabindex="-1"></a><span class="co">#&gt;   Inquire     0.196   0.126     0.098   0.188     0.094  0.062   0.084   0.106</span></span>
-<span id="cb2-14"><a href="#cb2-14" tabindex="-1"></a><span class="co">#&gt;   Interrupt   0.259   0.081     0.094   0.123     0.102  0.080   0.069   0.122</span></span>
-<span id="cb2-15"><a href="#cb2-15" tabindex="-1"></a><span class="co">#&gt;   Refine      0.058   0.075     0.072   0.047     0.042  0.086   0.146   0.457</span></span>
-<span id="cb2-16"><a href="#cb2-16" tabindex="-1"></a><span class="co">#&gt;   Request     0.096   0.019     0.044   0.067     0.051  0.033   0.039   0.620</span></span>
-<span id="cb2-17"><a href="#cb2-17" tabindex="-1"></a><span class="co">#&gt;   Specify     0.263   0.058     0.081   0.072     0.167  0.074   0.070   0.172</span></span>
-<span id="cb2-18"><a href="#cb2-18" tabindex="-1"></a><span class="co">#&gt;   Verify      0.224   0.079     0.164   0.118     0.043  0.097   0.116   0.083</span></span>
-<span id="cb2-19"><a href="#cb2-19" tabindex="-1"></a><span class="co">#&gt;             Verify</span></span>
-<span id="cb2-20"><a href="#cb2-20" tabindex="-1"></a><span class="co">#&gt;   Command    0.048</span></span>
-<span id="cb2-21"><a href="#cb2-21" tabindex="-1"></a><span class="co">#&gt;   Correct    0.056</span></span>
-<span id="cb2-22"><a href="#cb2-22" tabindex="-1"></a><span class="co">#&gt;   Frustrate  0.077</span></span>
-<span id="cb2-23"><a href="#cb2-23" tabindex="-1"></a><span class="co">#&gt;   Inquire    0.044</span></span>
-<span id="cb2-24"><a href="#cb2-24" tabindex="-1"></a><span class="co">#&gt;   Interrupt  0.069</span></span>
-<span id="cb2-25"><a href="#cb2-25" tabindex="-1"></a><span class="co">#&gt;   Refine     0.018</span></span>
-<span id="cb2-26"><a href="#cb2-26" tabindex="-1"></a><span class="co">#&gt;   Request    0.032</span></span>
-<span id="cb2-27"><a href="#cb2-27" tabindex="-1"></a><span class="co">#&gt;   Specify    0.043</span></span>
-<span id="cb2-28"><a href="#cb2-28" tabindex="-1"></a><span class="co">#&gt;   Verify     0.077 </span></span>
-<span id="cb2-29"><a href="#cb2-29" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb2-30"><a href="#cb2-30" tabindex="-1"></a><span class="co">#&gt;   Initial probabilities:</span></span>
-<span id="cb2-31"><a href="#cb2-31" tabindex="-1"></a><span class="co">#&gt;   Specify       0.679  ████████████████████████████████████████</span></span>
-<span id="cb2-32"><a href="#cb2-32" tabindex="-1"></a><span class="co">#&gt;   Command       0.175  ██████████</span></span>
-<span id="cb2-33"><a href="#cb2-33" tabindex="-1"></a><span class="co">#&gt;   Request       0.055  ███</span></span>
-<span id="cb2-34"><a href="#cb2-34" tabindex="-1"></a><span class="co">#&gt;   Interrupt     0.030  ██</span></span>
-<span id="cb2-35"><a href="#cb2-35" tabindex="-1"></a><span class="co">#&gt;   Correct       0.019  █</span></span>
-<span id="cb2-36"><a href="#cb2-36" tabindex="-1"></a><span class="co">#&gt;   Refine        0.019  █</span></span>
-<span id="cb2-37"><a href="#cb2-37" tabindex="-1"></a><span class="co">#&gt;   Frustrate     0.013  █</span></span>
-<span id="cb2-38"><a href="#cb2-38" tabindex="-1"></a><span class="co">#&gt;   Inquire       0.008  </span></span>
-<span id="cb2-39"><a href="#cb2-39" tabindex="-1"></a><span class="co">#&gt;   Verify        0.002</span></span></code></pre></div>
+<span id="cb2-8"><a href="#cb2-8" tabindex="-1"></a><span class="co">#&gt;   Strongest edges (10 of 81):</span></span>
+<span id="cb2-9"><a href="#cb2-9" tabindex="-1"></a><span class="co">#&gt;    from      to      weight</span></span>
+<span id="cb2-10"><a href="#cb2-10" tabindex="-1"></a><span class="co">#&gt;    Request   Specify 0.620 </span></span>
+<span id="cb2-11"><a href="#cb2-11" tabindex="-1"></a><span class="co">#&gt;    Refine    Specify 0.457 </span></span>
+<span id="cb2-12"><a href="#cb2-12" tabindex="-1"></a><span class="co">#&gt;    Command   Specify 0.280 </span></span>
+<span id="cb2-13"><a href="#cb2-13" tabindex="-1"></a><span class="co">#&gt;    Correct   Specify 0.278 </span></span>
+<span id="cb2-14"><a href="#cb2-14" tabindex="-1"></a><span class="co">#&gt;    Specify   Command 0.263 </span></span>
+<span id="cb2-15"><a href="#cb2-15" tabindex="-1"></a><span class="co">#&gt;    Interrupt Command 0.259 </span></span>
+<span id="cb2-16"><a href="#cb2-16" tabindex="-1"></a><span class="co">#&gt;    Command   Command 0.235 </span></span>
+<span id="cb2-17"><a href="#cb2-17" tabindex="-1"></a><span class="co">#&gt;    Verify    Command 0.224 </span></span>
+<span id="cb2-18"><a href="#cb2-18" tabindex="-1"></a><span class="co">#&gt;    Inquire   Command 0.196 </span></span>
+<span id="cb2-19"><a href="#cb2-19" tabindex="-1"></a><span class="co">#&gt;    Inquire   Inquire 0.188  </span></span>
+<span id="cb2-20"><a href="#cb2-20" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb2-21"><a href="#cb2-21" tabindex="-1"></a><span class="co">#&gt;   extract_edges(include_self = TRUE) lists every edge; extract_transition_matrix() gives the weight matrix;</span></span>
+<span id="cb2-22"><a href="#cb2-22" tabindex="-1"></a><span class="co">#&gt;   extract_initial_probs() the initial probabilities.</span></span></code></pre></div>
 </div>
 <div id="frequency-network-ftna" class="section level3">
 <h3>Frequency Network (FTNA)</h3>
 <p>The frequency method preserves raw transition counts rather than
-normalizing to conditional probabilities. This is useful when absolute
-frequencies matter — a transition occurring 500 times from a common
-state may be more practically important than one occurring 5 times from
-a rare state, even if the latter has a higher conditional
-probability.</p>
+normalizing to conditional probabilities (Saqr et al., 2025b). This is
+useful when absolute frequencies matter — a transition occurring 500
+times from a common state may be more practically important than one
+occurring 5 times from a rare state, even if the latter has a higher
+conditional probability.</p>
 <div class="sourceCode" id="cb3"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb3-1"><a href="#cb3-1" tabindex="-1"></a>net_ftna <span class="ot">&lt;-</span> <span class="fu">build_network</span>(human_long, <span class="at">method =</span> <span class="st">&quot;ftna&quot;</span>,</span>
 <span id="cb3-2"><a href="#cb3-2" tabindex="-1"></a>                          <span class="at">action =</span> <span class="st">&quot;code&quot;</span>, <span class="at">actor =</span> <span class="st">&quot;session_id&quot;</span>,</span>
 <span id="cb3-3"><a href="#cb3-3" tabindex="-1"></a>                          <span class="at">time =</span> <span class="st">&quot;timestamp&quot;</span>)</span>
@@ -510,47 +501,31 @@ probability.</p>
 <span id="cb3-5"><a href="#cb3-5" tabindex="-1"></a><span class="co">#&gt; Transition Network (frequency counts) [directed]</span></span>
 <span id="cb3-6"><a href="#cb3-6" tabindex="-1"></a><span class="co">#&gt;   Weights: [14.000, 732.000]  |  mean: 126.790</span></span>
 <span id="cb3-7"><a href="#cb3-7" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb3-8"><a href="#cb3-8" tabindex="-1"></a><span class="co">#&gt;   Weight matrix:</span></span>
-<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a><span class="co">#&gt;             Command Correct Frustrate Inquire Interrupt Refine Request Specify</span></span>
-<span id="cb3-10"><a href="#cb3-10" tabindex="-1"></a><span class="co">#&gt;   Command       459     171       107     129        68     75     303     548</span></span>
-<span id="cb3-11"><a href="#cb3-11" tabindex="-1"></a><span class="co">#&gt;   Correct        73      71       108      45        42     88      94     218</span></span>
-<span id="cb3-12"><a href="#cb3-12" tabindex="-1"></a><span class="co">#&gt;   Frustrate      95     106       162      69        43    157     102     115</span></span>
-<span id="cb3-13"><a href="#cb3-13" tabindex="-1"></a><span class="co">#&gt;   Inquire       160     103        80     154        77     51      69      87</span></span>
-<span id="cb3-14"><a href="#cb3-14" tabindex="-1"></a><span class="co">#&gt;   Interrupt     191      60        69      91        75     59      51      90</span></span>
-<span id="cb3-15"><a href="#cb3-15" tabindex="-1"></a><span class="co">#&gt;   Refine         45      59        56      37        33     67     114     357</span></span>
-<span id="cb3-16"><a href="#cb3-16" tabindex="-1"></a><span class="co">#&gt;   Request        97      19        45      68        52     33      40     629</span></span>
-<span id="cb3-17"><a href="#cb3-17" tabindex="-1"></a><span class="co">#&gt;   Specify       732     161       226     199       463    205     194     479</span></span>
-<span id="cb3-18"><a href="#cb3-18" tabindex="-1"></a><span class="co">#&gt;   Verify        108      38        79      57        21     47      56      40</span></span>
-<span id="cb3-19"><a href="#cb3-19" tabindex="-1"></a><span class="co">#&gt;             Verify</span></span>
-<span id="cb3-20"><a href="#cb3-20" tabindex="-1"></a><span class="co">#&gt;   Command       94</span></span>
-<span id="cb3-21"><a href="#cb3-21" tabindex="-1"></a><span class="co">#&gt;   Correct       44</span></span>
-<span id="cb3-22"><a href="#cb3-22" tabindex="-1"></a><span class="co">#&gt;   Frustrate     71</span></span>
-<span id="cb3-23"><a href="#cb3-23" tabindex="-1"></a><span class="co">#&gt;   Inquire       36</span></span>
-<span id="cb3-24"><a href="#cb3-24" tabindex="-1"></a><span class="co">#&gt;   Interrupt     51</span></span>
-<span id="cb3-25"><a href="#cb3-25" tabindex="-1"></a><span class="co">#&gt;   Refine        14</span></span>
-<span id="cb3-26"><a href="#cb3-26" tabindex="-1"></a><span class="co">#&gt;   Request       32</span></span>
-<span id="cb3-27"><a href="#cb3-27" tabindex="-1"></a><span class="co">#&gt;   Specify      120</span></span>
-<span id="cb3-28"><a href="#cb3-28" tabindex="-1"></a><span class="co">#&gt;   Verify        37 </span></span>
-<span id="cb3-29"><a href="#cb3-29" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb3-30"><a href="#cb3-30" tabindex="-1"></a><span class="co">#&gt;   Initial probabilities:</span></span>
-<span id="cb3-31"><a href="#cb3-31" tabindex="-1"></a><span class="co">#&gt;   Specify       0.679  ████████████████████████████████████████</span></span>
-<span id="cb3-32"><a href="#cb3-32" tabindex="-1"></a><span class="co">#&gt;   Command       0.175  ██████████</span></span>
-<span id="cb3-33"><a href="#cb3-33" tabindex="-1"></a><span class="co">#&gt;   Request       0.055  ███</span></span>
-<span id="cb3-34"><a href="#cb3-34" tabindex="-1"></a><span class="co">#&gt;   Interrupt     0.030  ██</span></span>
-<span id="cb3-35"><a href="#cb3-35" tabindex="-1"></a><span class="co">#&gt;   Correct       0.019  █</span></span>
-<span id="cb3-36"><a href="#cb3-36" tabindex="-1"></a><span class="co">#&gt;   Refine        0.019  █</span></span>
-<span id="cb3-37"><a href="#cb3-37" tabindex="-1"></a><span class="co">#&gt;   Frustrate     0.013  █</span></span>
-<span id="cb3-38"><a href="#cb3-38" tabindex="-1"></a><span class="co">#&gt;   Inquire       0.008  </span></span>
-<span id="cb3-39"><a href="#cb3-39" tabindex="-1"></a><span class="co">#&gt;   Verify        0.002</span></span></code></pre></div>
+<span id="cb3-8"><a href="#cb3-8" tabindex="-1"></a><span class="co">#&gt;   Strongest edges (10 of 81):</span></span>
+<span id="cb3-9"><a href="#cb3-9" tabindex="-1"></a><span class="co">#&gt;    from    to        weight</span></span>
+<span id="cb3-10"><a href="#cb3-10" tabindex="-1"></a><span class="co">#&gt;    Specify Command   732   </span></span>
+<span id="cb3-11"><a href="#cb3-11" tabindex="-1"></a><span class="co">#&gt;    Request Specify   629   </span></span>
+<span id="cb3-12"><a href="#cb3-12" tabindex="-1"></a><span class="co">#&gt;    Command Specify   548   </span></span>
+<span id="cb3-13"><a href="#cb3-13" tabindex="-1"></a><span class="co">#&gt;    Specify Specify   479   </span></span>
+<span id="cb3-14"><a href="#cb3-14" tabindex="-1"></a><span class="co">#&gt;    Specify Interrupt 463   </span></span>
+<span id="cb3-15"><a href="#cb3-15" tabindex="-1"></a><span class="co">#&gt;    Command Command   459   </span></span>
+<span id="cb3-16"><a href="#cb3-16" tabindex="-1"></a><span class="co">#&gt;    Refine  Specify   357   </span></span>
+<span id="cb3-17"><a href="#cb3-17" tabindex="-1"></a><span class="co">#&gt;    Command Request   303   </span></span>
+<span id="cb3-18"><a href="#cb3-18" tabindex="-1"></a><span class="co">#&gt;    Specify Frustrate 226   </span></span>
+<span id="cb3-19"><a href="#cb3-19" tabindex="-1"></a><span class="co">#&gt;    Correct Specify   218    </span></span>
+<span id="cb3-20"><a href="#cb3-20" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb3-21"><a href="#cb3-21" tabindex="-1"></a><span class="co">#&gt;   extract_edges(include_self = TRUE) lists every edge; extract_transition_matrix() gives the weight matrix;</span></span>
+<span id="cb3-22"><a href="#cb3-22" tabindex="-1"></a><span class="co">#&gt;   extract_initial_probs() the initial probabilities.</span></span></code></pre></div>
 </div>
 <div id="attention-network-atna" class="section level3">
 <h3>Attention Network (ATNA)</h3>
 <p>The attention method applies temporal decay weighting, giving more
-importance to recent transitions within each sequence. The
-<code>lambda</code> parameter controls the decay rate: higher values
-produce faster decay. This captures the idea that later events in a
-process may be more indicative of the underlying dynamics than early
-ones.</p>
+importance to recent transitions within each sequence. The decay rate
+<code>lambda</code> (default <code>1</code>, passed through
+<code>params = list(lambda = ...)</code>) controls how fast the weight
+falls off: higher values produce faster decay. This captures the idea
+that later events in a process may be more indicative of the underlying
+dynamics than early ones.</p>
 <div class="sourceCode" id="cb4"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" tabindex="-1"></a>net_atna <span class="ot">&lt;-</span> <span class="fu">build_network</span>(human_long, <span class="at">method =</span> <span class="st">&quot;atna&quot;</span>,</span>
 <span id="cb4-2"><a href="#cb4-2" tabindex="-1"></a>                          <span class="at">action =</span> <span class="st">&quot;code&quot;</span>, <span class="at">actor =</span> <span class="st">&quot;session_id&quot;</span>,</span>
 <span id="cb4-3"><a href="#cb4-3" tabindex="-1"></a>                          <span class="at">time =</span> <span class="st">&quot;timestamp&quot;</span>)</span>
@@ -558,60 +533,50 @@ ones.</p>
 <span id="cb4-5"><a href="#cb4-5" tabindex="-1"></a><span class="co">#&gt; Attention Network (decay-weighted transitions) [directed]</span></span>
 <span id="cb4-6"><a href="#cb4-6" tabindex="-1"></a><span class="co">#&gt;   Weights: [11.018, 357.662]  |  mean: 71.690</span></span>
 <span id="cb4-7"><a href="#cb4-7" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb4-8"><a href="#cb4-8" tabindex="-1"></a><span class="co">#&gt;   Weight matrix:</span></span>
-<span id="cb4-9"><a href="#cb4-9" tabindex="-1"></a><span class="co">#&gt;             Command Correct Frustrate Inquire Interrupt  Refine Request Specify</span></span>
-<span id="cb4-10"><a href="#cb4-10" tabindex="-1"></a><span class="co">#&gt;   Command   254.753  91.496    66.797  80.402    65.936  47.423 145.985 297.131</span></span>
-<span id="cb4-11"><a href="#cb4-11" tabindex="-1"></a><span class="co">#&gt;   Correct    51.382  44.627    55.538  29.832    27.286  46.929  46.160 119.340</span></span>
-<span id="cb4-12"><a href="#cb4-12" tabindex="-1"></a><span class="co">#&gt;   Frustrate  57.452  55.341    92.756  40.085    28.624  74.892  54.606  87.031</span></span>
-<span id="cb4-13"><a href="#cb4-13" tabindex="-1"></a><span class="co">#&gt;   Inquire    85.134  56.787    43.046  81.061    38.782  29.220  40.091  69.990</span></span>
-<span id="cb4-14"><a href="#cb4-14" tabindex="-1"></a><span class="co">#&gt;   Interrupt  94.228  31.160    36.365  46.634    48.698  30.005  28.457  67.398</span></span>
-<span id="cb4-15"><a href="#cb4-15" tabindex="-1"></a><span class="co">#&gt;   Refine     36.306  37.008    37.761  24.197    21.236  51.087  58.478 167.226</span></span>
-<span id="cb4-16"><a href="#cb4-16" tabindex="-1"></a><span class="co">#&gt;   Request    63.272  18.659    31.998  41.056    51.503  30.285  33.277 272.476</span></span>
-<span id="cb4-17"><a href="#cb4-17" tabindex="-1"></a><span class="co">#&gt;   Specify   357.662  96.031   134.432 115.671   206.063 116.889 141.240 335.302</span></span>
-<span id="cb4-18"><a href="#cb4-18" tabindex="-1"></a><span class="co">#&gt;   Verify     53.941  20.958    40.429  30.820    11.349  25.768  29.387  39.412</span></span>
-<span id="cb4-19"><a href="#cb4-19" tabindex="-1"></a><span class="co">#&gt;             Verify</span></span>
-<span id="cb4-20"><a href="#cb4-20" tabindex="-1"></a><span class="co">#&gt;   Command   53.492</span></span>
-<span id="cb4-21"><a href="#cb4-21" tabindex="-1"></a><span class="co">#&gt;   Correct   22.847</span></span>
-<span id="cb4-22"><a href="#cb4-22" tabindex="-1"></a><span class="co">#&gt;   Frustrate 32.765</span></span>
-<span id="cb4-23"><a href="#cb4-23" tabindex="-1"></a><span class="co">#&gt;   Inquire   17.833</span></span>
-<span id="cb4-24"><a href="#cb4-24" tabindex="-1"></a><span class="co">#&gt;   Interrupt 27.393</span></span>
-<span id="cb4-25"><a href="#cb4-25" tabindex="-1"></a><span class="co">#&gt;   Refine    11.018</span></span>
-<span id="cb4-26"><a href="#cb4-26" tabindex="-1"></a><span class="co">#&gt;   Request   21.781</span></span>
-<span id="cb4-27"><a href="#cb4-27" tabindex="-1"></a><span class="co">#&gt;   Specify   76.312</span></span>
-<span id="cb4-28"><a href="#cb4-28" tabindex="-1"></a><span class="co">#&gt;   Verify    23.444 </span></span>
-<span id="cb4-29"><a href="#cb4-29" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb4-30"><a href="#cb4-30" tabindex="-1"></a><span class="co">#&gt;   Initial probabilities:</span></span>
-<span id="cb4-31"><a href="#cb4-31" tabindex="-1"></a><span class="co">#&gt;   Specify       0.679  ████████████████████████████████████████</span></span>
-<span id="cb4-32"><a href="#cb4-32" tabindex="-1"></a><span class="co">#&gt;   Command       0.175  ██████████</span></span>
-<span id="cb4-33"><a href="#cb4-33" tabindex="-1"></a><span class="co">#&gt;   Request       0.055  ███</span></span>
-<span id="cb4-34"><a href="#cb4-34" tabindex="-1"></a><span class="co">#&gt;   Interrupt     0.030  ██</span></span>
-<span id="cb4-35"><a href="#cb4-35" tabindex="-1"></a><span class="co">#&gt;   Correct       0.019  █</span></span>
-<span id="cb4-36"><a href="#cb4-36" tabindex="-1"></a><span class="co">#&gt;   Refine        0.019  █</span></span>
-<span id="cb4-37"><a href="#cb4-37" tabindex="-1"></a><span class="co">#&gt;   Frustrate     0.013  █</span></span>
-<span id="cb4-38"><a href="#cb4-38" tabindex="-1"></a><span class="co">#&gt;   Inquire       0.008  </span></span>
-<span id="cb4-39"><a href="#cb4-39" tabindex="-1"></a><span class="co">#&gt;   Verify        0.002</span></span></code></pre></div>
+<span id="cb4-8"><a href="#cb4-8" tabindex="-1"></a><span class="co">#&gt;   Strongest edges (10 of 81):</span></span>
+<span id="cb4-9"><a href="#cb4-9" tabindex="-1"></a><span class="co">#&gt;    from    to        weight </span></span>
+<span id="cb4-10"><a href="#cb4-10" tabindex="-1"></a><span class="co">#&gt;    Specify Command   357.662</span></span>
+<span id="cb4-11"><a href="#cb4-11" tabindex="-1"></a><span class="co">#&gt;    Specify Specify   335.302</span></span>
+<span id="cb4-12"><a href="#cb4-12" tabindex="-1"></a><span class="co">#&gt;    Command Specify   297.131</span></span>
+<span id="cb4-13"><a href="#cb4-13" tabindex="-1"></a><span class="co">#&gt;    Request Specify   272.476</span></span>
+<span id="cb4-14"><a href="#cb4-14" tabindex="-1"></a><span class="co">#&gt;    Command Command   254.753</span></span>
+<span id="cb4-15"><a href="#cb4-15" tabindex="-1"></a><span class="co">#&gt;    Specify Interrupt 206.063</span></span>
+<span id="cb4-16"><a href="#cb4-16" tabindex="-1"></a><span class="co">#&gt;    Refine  Specify   167.226</span></span>
+<span id="cb4-17"><a href="#cb4-17" tabindex="-1"></a><span class="co">#&gt;    Command Request   145.985</span></span>
+<span id="cb4-18"><a href="#cb4-18" tabindex="-1"></a><span class="co">#&gt;    Specify Request   141.240</span></span>
+<span id="cb4-19"><a href="#cb4-19" tabindex="-1"></a><span class="co">#&gt;    Specify Frustrate 134.432 </span></span>
+<span id="cb4-20"><a href="#cb4-20" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb4-21"><a href="#cb4-21" tabindex="-1"></a><span class="co">#&gt;   extract_edges(include_self = TRUE) lists every edge; extract_transition_matrix() gives the weight matrix;</span></span>
+<span id="cb4-22"><a href="#cb4-22" tabindex="-1"></a><span class="co">#&gt;   extract_initial_probs() the initial probabilities.</span></span></code></pre></div>
 </div>
 <div id="co-occurrence-network-from-binary-data" class="section level3">
 <h3>Co-occurrence Network from Binary Data</h3>
 <p>When the data is binary (0/1) — as is common in learning analytics
 where activities are coded as present or absent within time windows —
-<code>build_network()</code> automatically detects the format and uses
-co-occurrence analysis. The resulting undirected network captures which
+<code>format = &quot;onehot&quot;</code> declares it, because columns of 0 and 1
+could also be positions. The resulting undirected network captures which
 events tend to co-occur.</p>
 <div class="sourceCode" id="cb5"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" tabindex="-1"></a><span class="fu">data</span>(learning_activities)</span>
-<span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a>net <span class="ot">&lt;-</span> <span class="fu">build_network</span>(learning_activities, <span class="at">method =</span> <span class="st">&quot;cna&quot;</span>, <span class="at">actor =</span> <span class="st">&quot;student&quot;</span>)</span>
-<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a><span class="fu">print</span>(net)</span>
-<span id="cb5-4"><a href="#cb5-4" tabindex="-1"></a><span class="co">#&gt; Co-occurrence Network [undirected]</span></span>
-<span id="cb5-5"><a href="#cb5-5" tabindex="-1"></a><span class="co">#&gt;   Weights: [2681.000, 6262.000]  |  mean: 3867.381</span></span>
-<span id="cb5-6"><a href="#cb5-6" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb5-7"><a href="#cb5-7" tabindex="-1"></a><span class="co">#&gt;   Weight matrix:</span></span>
-<span id="cb5-8"><a href="#cb5-8" tabindex="-1"></a><span class="co">#&gt;           Reading Video Forum Quiz Coding Review</span></span>
-<span id="cb5-9"><a href="#cb5-9" tabindex="-1"></a><span class="co">#&gt;   Reading    6100  3169  3211 2891   3138   3113</span></span>
-<span id="cb5-10"><a href="#cb5-10" tabindex="-1"></a><span class="co">#&gt;   Video      3169  6262  3183 2903   3278   3290</span></span>
-<span id="cb5-11"><a href="#cb5-11" tabindex="-1"></a><span class="co">#&gt;   Forum      3211  3183  5692 2942   2958   3045</span></span>
-<span id="cb5-12"><a href="#cb5-12" tabindex="-1"></a><span class="co">#&gt;   Quiz       2891  2903  2942 5379   2681   2725</span></span>
-<span id="cb5-13"><a href="#cb5-13" tabindex="-1"></a><span class="co">#&gt;   Coding     3138  3278  2958 2681   5886   3183</span></span>
-<span id="cb5-14"><a href="#cb5-14" tabindex="-1"></a><span class="co">#&gt;   Review     3113  3290  3045 2725   3183   6186</span></span></code></pre></div>
+<span id="cb5-2"><a href="#cb5-2" tabindex="-1"></a>net <span class="ot">&lt;-</span> <span class="fu">build_network</span>(learning_activities, <span class="at">method =</span> <span class="st">&quot;cna&quot;</span>, <span class="at">actor =</span> <span class="st">&quot;student&quot;</span>,</span>
+<span id="cb5-3"><a href="#cb5-3" tabindex="-1"></a>                     <span class="at">format =</span> <span class="st">&quot;onehot&quot;</span>)</span>
+<span id="cb5-4"><a href="#cb5-4" tabindex="-1"></a><span class="fu">print</span>(net)</span>
+<span id="cb5-5"><a href="#cb5-5" tabindex="-1"></a><span class="co">#&gt; Co-occurrence Network [undirected]</span></span>
+<span id="cb5-6"><a href="#cb5-6" tabindex="-1"></a><span class="co">#&gt;   Weights: [2681.000, 6262.000]  |  mean: 3867.381</span></span>
+<span id="cb5-7"><a href="#cb5-7" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb5-8"><a href="#cb5-8" tabindex="-1"></a><span class="co">#&gt;   Strongest edges (10 of 21):</span></span>
+<span id="cb5-9"><a href="#cb5-9" tabindex="-1"></a><span class="co">#&gt;    from    to      weight</span></span>
+<span id="cb5-10"><a href="#cb5-10" tabindex="-1"></a><span class="co">#&gt;    Video   Video   6262  </span></span>
+<span id="cb5-11"><a href="#cb5-11" tabindex="-1"></a><span class="co">#&gt;    Review  Review  6186  </span></span>
+<span id="cb5-12"><a href="#cb5-12" tabindex="-1"></a><span class="co">#&gt;    Reading Reading 6100  </span></span>
+<span id="cb5-13"><a href="#cb5-13" tabindex="-1"></a><span class="co">#&gt;    Coding  Coding  5886  </span></span>
+<span id="cb5-14"><a href="#cb5-14" tabindex="-1"></a><span class="co">#&gt;    Forum   Forum   5692  </span></span>
+<span id="cb5-15"><a href="#cb5-15" tabindex="-1"></a><span class="co">#&gt;    Quiz    Quiz    5379  </span></span>
+<span id="cb5-16"><a href="#cb5-16" tabindex="-1"></a><span class="co">#&gt;    Video   Review  3290  </span></span>
+<span id="cb5-17"><a href="#cb5-17" tabindex="-1"></a><span class="co">#&gt;    Video   Coding  3278  </span></span>
+<span id="cb5-18"><a href="#cb5-18" tabindex="-1"></a><span class="co">#&gt;    Reading Forum   3211  </span></span>
+<span id="cb5-19"><a href="#cb5-19" tabindex="-1"></a><span class="co">#&gt;    Coding  Review  3183   </span></span>
+<span id="cb5-20"><a href="#cb5-20" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb5-21"><a href="#cb5-21" tabindex="-1"></a><span class="co">#&gt;   extract_edges(include_self = TRUE) lists every edge; extract_transition_matrix() gives the weight matrix.</span></span></code></pre></div>
 </div>
 <div id="window-based-tna-wtna" class="section level3">
 <h3>Window-based TNA (WTNA)</h3>
@@ -632,43 +597,41 @@ transitions and co-occurrences</li>
 <span id="cb6-4"><a href="#cb6-4" tabindex="-1"></a><span class="co">#&gt; Network (method: wtna_transition) [directed]</span></span>
 <span id="cb6-5"><a href="#cb6-5" tabindex="-1"></a><span class="co">#&gt;   Weights: [2493.000, 4314.000]  |  mean: 3025.056</span></span>
 <span id="cb6-6"><a href="#cb6-6" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb6-7"><a href="#cb6-7" tabindex="-1"></a><span class="co">#&gt;   Weight matrix:</span></span>
-<span id="cb6-8"><a href="#cb6-8" tabindex="-1"></a><span class="co">#&gt;           Reading Video Forum Quiz Coding Review</span></span>
-<span id="cb6-9"><a href="#cb6-9" tabindex="-1"></a><span class="co">#&gt;   Reading    4297  2903  2908 2638   2935   3008</span></span>
-<span id="cb6-10"><a href="#cb6-10" tabindex="-1"></a><span class="co">#&gt;   Video      2921  4314  2943 2651   2909   3018</span></span>
-<span id="cb6-11"><a href="#cb6-11" tabindex="-1"></a><span class="co">#&gt;   Forum      2863  2875  3881 2675   2747   2902</span></span>
-<span id="cb6-12"><a href="#cb6-12" tabindex="-1"></a><span class="co">#&gt;   Quiz       2691  2654  2706 3695   2518   2542</span></span>
-<span id="cb6-13"><a href="#cb6-13" tabindex="-1"></a><span class="co">#&gt;   Coding     2814  3094  2767 2559   4005   2953</span></span>
-<span id="cb6-14"><a href="#cb6-14" tabindex="-1"></a><span class="co">#&gt;   Review     2971  3113  2824 2493   2909   4206 </span></span>
-<span id="cb6-15"><a href="#cb6-15" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb6-16"><a href="#cb6-16" tabindex="-1"></a><span class="co">#&gt;   Initial probabilities:</span></span>
-<span id="cb6-17"><a href="#cb6-17" tabindex="-1"></a><span class="co">#&gt;   Reading       0.209  ████████████████████████████████████████</span></span>
-<span id="cb6-18"><a href="#cb6-18" tabindex="-1"></a><span class="co">#&gt;   Coding        0.194  █████████████████████████████████████</span></span>
-<span id="cb6-19"><a href="#cb6-19" tabindex="-1"></a><span class="co">#&gt;   Video         0.179  ██████████████████████████████████</span></span>
-<span id="cb6-20"><a href="#cb6-20" tabindex="-1"></a><span class="co">#&gt;   Review        0.151  █████████████████████████████</span></span>
-<span id="cb6-21"><a href="#cb6-21" tabindex="-1"></a><span class="co">#&gt;   Quiz          0.141  ███████████████████████████</span></span>
-<span id="cb6-22"><a href="#cb6-22" tabindex="-1"></a><span class="co">#&gt;   Forum         0.126  ████████████████████████</span></span></code></pre></div>
+<span id="cb6-7"><a href="#cb6-7" tabindex="-1"></a><span class="co">#&gt;   Strongest edges (10 of 36):</span></span>
+<span id="cb6-8"><a href="#cb6-8" tabindex="-1"></a><span class="co">#&gt;    from    to      weight</span></span>
+<span id="cb6-9"><a href="#cb6-9" tabindex="-1"></a><span class="co">#&gt;    Video   Video   4314  </span></span>
+<span id="cb6-10"><a href="#cb6-10" tabindex="-1"></a><span class="co">#&gt;    Reading Reading 4297  </span></span>
+<span id="cb6-11"><a href="#cb6-11" tabindex="-1"></a><span class="co">#&gt;    Review  Review  4206  </span></span>
+<span id="cb6-12"><a href="#cb6-12" tabindex="-1"></a><span class="co">#&gt;    Coding  Coding  4005  </span></span>
+<span id="cb6-13"><a href="#cb6-13" tabindex="-1"></a><span class="co">#&gt;    Forum   Forum   3881  </span></span>
+<span id="cb6-14"><a href="#cb6-14" tabindex="-1"></a><span class="co">#&gt;    Quiz    Quiz    3695  </span></span>
+<span id="cb6-15"><a href="#cb6-15" tabindex="-1"></a><span class="co">#&gt;    Review  Video   3113  </span></span>
+<span id="cb6-16"><a href="#cb6-16" tabindex="-1"></a><span class="co">#&gt;    Coding  Video   3094  </span></span>
+<span id="cb6-17"><a href="#cb6-17" tabindex="-1"></a><span class="co">#&gt;    Video   Review  3018  </span></span>
+<span id="cb6-18"><a href="#cb6-18" tabindex="-1"></a><span class="co">#&gt;    Reading Review  3008   </span></span>
+<span id="cb6-19"><a href="#cb6-19" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb6-20"><a href="#cb6-20" tabindex="-1"></a><span class="co">#&gt;   extract_edges(include_self = TRUE) lists every edge; extract_transition_matrix() gives the weight matrix;</span></span>
+<span id="cb6-21"><a href="#cb6-21" tabindex="-1"></a><span class="co">#&gt;   extract_initial_probs() the initial probabilities.</span></span></code></pre></div>
 <div class="sourceCode" id="cb7"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb7-1"><a href="#cb7-1" tabindex="-1"></a>net_wtna_rel <span class="ot">&lt;-</span> <span class="fu">wtna</span>(learning_activities, <span class="at">method =</span> <span class="st">&quot;transition&quot;</span>, <span class="at">type =</span> <span class="st">&quot;relative&quot;</span>)</span>
 <span id="cb7-2"><a href="#cb7-2" tabindex="-1"></a><span class="fu">print</span>(net_wtna_rel)</span>
 <span id="cb7-3"><a href="#cb7-3" tabindex="-1"></a><span class="co">#&gt; Network (method: wtna_transition) [directed]</span></span>
 <span id="cb7-4"><a href="#cb7-4" tabindex="-1"></a><span class="co">#&gt;   Weights: [0.136, 0.225]  |  mean: 0.167</span></span>
 <span id="cb7-5"><a href="#cb7-5" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb7-6"><a href="#cb7-6" tabindex="-1"></a><span class="co">#&gt;   Weight matrix:</span></span>
-<span id="cb7-7"><a href="#cb7-7" tabindex="-1"></a><span class="co">#&gt;           Reading Video Forum  Quiz Coding Review</span></span>
-<span id="cb7-8"><a href="#cb7-8" tabindex="-1"></a><span class="co">#&gt;   Reading   0.225 0.157 0.155 0.142  0.159  0.162</span></span>
-<span id="cb7-9"><a href="#cb7-9" tabindex="-1"></a><span class="co">#&gt;   Video     0.156 0.225 0.157 0.142  0.159  0.161</span></span>
-<span id="cb7-10"><a href="#cb7-10" tabindex="-1"></a><span class="co">#&gt;   Forum     0.160 0.161 0.210 0.150  0.156  0.162</span></span>
-<span id="cb7-11"><a href="#cb7-11" tabindex="-1"></a><span class="co">#&gt;   Quiz      0.161 0.160 0.161 0.213  0.151  0.153</span></span>
-<span id="cb7-12"><a href="#cb7-12" tabindex="-1"></a><span class="co">#&gt;   Coding    0.157 0.169 0.152 0.141  0.220  0.162</span></span>
-<span id="cb7-13"><a href="#cb7-13" tabindex="-1"></a><span class="co">#&gt;   Review    0.162 0.167 0.152 0.136  0.159  0.224 </span></span>
-<span id="cb7-14"><a href="#cb7-14" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb7-15"><a href="#cb7-15" tabindex="-1"></a><span class="co">#&gt;   Initial probabilities:</span></span>
-<span id="cb7-16"><a href="#cb7-16" tabindex="-1"></a><span class="co">#&gt;   Reading       0.500  ████████████████████████████████████████</span></span>
-<span id="cb7-17"><a href="#cb7-17" tabindex="-1"></a><span class="co">#&gt;   Quiz          0.500  ████████████████████████████████████████</span></span>
-<span id="cb7-18"><a href="#cb7-18" tabindex="-1"></a><span class="co">#&gt;   Video         0.000  </span></span>
-<span id="cb7-19"><a href="#cb7-19" tabindex="-1"></a><span class="co">#&gt;   Forum         0.000  </span></span>
-<span id="cb7-20"><a href="#cb7-20" tabindex="-1"></a><span class="co">#&gt;   Coding        0.000  </span></span>
-<span id="cb7-21"><a href="#cb7-21" tabindex="-1"></a><span class="co">#&gt;   Review        0.000</span></span></code></pre></div>
+<span id="cb7-6"><a href="#cb7-6" tabindex="-1"></a><span class="co">#&gt;   Strongest edges (10 of 36):</span></span>
+<span id="cb7-7"><a href="#cb7-7" tabindex="-1"></a><span class="co">#&gt;    from    to      weight</span></span>
+<span id="cb7-8"><a href="#cb7-8" tabindex="-1"></a><span class="co">#&gt;    Video   Video   0.225 </span></span>
+<span id="cb7-9"><a href="#cb7-9" tabindex="-1"></a><span class="co">#&gt;    Reading Reading 0.225 </span></span>
+<span id="cb7-10"><a href="#cb7-10" tabindex="-1"></a><span class="co">#&gt;    Review  Review  0.224 </span></span>
+<span id="cb7-11"><a href="#cb7-11" tabindex="-1"></a><span class="co">#&gt;    Coding  Coding  0.220 </span></span>
+<span id="cb7-12"><a href="#cb7-12" tabindex="-1"></a><span class="co">#&gt;    Quiz    Quiz    0.213 </span></span>
+<span id="cb7-13"><a href="#cb7-13" tabindex="-1"></a><span class="co">#&gt;    Forum   Forum   0.210 </span></span>
+<span id="cb7-14"><a href="#cb7-14" tabindex="-1"></a><span class="co">#&gt;    Coding  Video   0.169 </span></span>
+<span id="cb7-15"><a href="#cb7-15" tabindex="-1"></a><span class="co">#&gt;    Review  Video   0.167 </span></span>
+<span id="cb7-16"><a href="#cb7-16" tabindex="-1"></a><span class="co">#&gt;    Coding  Review  0.162 </span></span>
+<span id="cb7-17"><a href="#cb7-17" tabindex="-1"></a><span class="co">#&gt;    Forum   Review  0.162  </span></span>
+<span id="cb7-18"><a href="#cb7-18" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb7-19"><a href="#cb7-19" tabindex="-1"></a><span class="co">#&gt;   extract_edges(include_self = TRUE) lists every edge; extract_transition_matrix() gives the weight matrix;</span></span>
+<span id="cb7-20"><a href="#cb7-20" tabindex="-1"></a><span class="co">#&gt;   extract_initial_probs() the initial probabilities.</span></span></code></pre></div>
 </div>
 <div id="mixed-network-transitions-co-occurrences" class="section level3">
 <h3>Mixed Network (Transitions + Co-occurrences)</h3>
@@ -681,8 +644,8 @@ single structure.</p>
 <span id="cb8-3"><a href="#cb8-3" tabindex="-1"></a><span class="co">#&gt; Mixed Window TNA (transition + co-occurrence)</span></span>
 <span id="cb8-4"><a href="#cb8-4" tabindex="-1"></a><span class="co">#&gt; -- Transition (directed) --</span></span>
 <span id="cb8-5"><a href="#cb8-5" tabindex="-1"></a><span class="co">#&gt;   Nodes: 6  |  Edges: 36</span></span>
-<span id="cb8-6"><a href="#cb8-6" tabindex="-1"></a><span class="co">#&gt; -- Co-occurrence (undirected) --</span></span>
-<span id="cb8-7"><a href="#cb8-7" tabindex="-1"></a><span class="co">#&gt;   Nodes: 6  |  Edges: 21</span></span></code></pre></div>
+<span id="cb8-6"><a href="#cb8-6" tabindex="-1"></a><span class="co">#&gt; -- Co-occurrence (row-normalised, directed) --</span></span>
+<span id="cb8-7"><a href="#cb8-7" tabindex="-1"></a><span class="co">#&gt;   Nodes: 6  |  Edges: 36</span></span></code></pre></div>
 </div>
 </div>
 <div id="validation" class="section level2">
@@ -701,30 +664,30 @@ reliability means the network structure is a consistent property of the
 data, not driven by a small number of idiosyncratic sequences.</p>
 <div class="sourceCode" id="cb9"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb9-1"><a href="#cb9-1" tabindex="-1"></a><span class="fu">network_reliability</span>(net_tna)</span>
 <span id="cb9-2"><a href="#cb9-2" tabindex="-1"></a><span class="co">#&gt; Split-Half Reliability (1000 iterations, split = 50%)</span></span>
-<span id="cb9-3"><a href="#cb9-3" tabindex="-1"></a><span class="co">#&gt;   Mean Abs. Diff.     mean = 0.0169  sd = 0.0017</span></span>
-<span id="cb9-4"><a href="#cb9-4" tabindex="-1"></a><span class="co">#&gt;   Median Abs. Diff.   mean = 0.0128  sd = 0.0018</span></span>
-<span id="cb9-5"><a href="#cb9-5" tabindex="-1"></a><span class="co">#&gt;   Pearson             mean = 0.9708  sd = 0.0063</span></span>
-<span id="cb9-6"><a href="#cb9-6" tabindex="-1"></a><span class="co">#&gt;   Max Abs. Diff.      mean = 0.0744  sd = 0.0181</span></span></code></pre></div>
+<span id="cb9-3"><a href="#cb9-3" tabindex="-1"></a><span class="co">#&gt;   Mean Abs. Diff.     mean = 0.0169  sd = 0.0018</span></span>
+<span id="cb9-4"><a href="#cb9-4" tabindex="-1"></a><span class="co">#&gt;   Median Abs. Diff.   mean = 0.0129  sd = 0.0019</span></span>
+<span id="cb9-5"><a href="#cb9-5" tabindex="-1"></a><span class="co">#&gt;   Pearson             mean = 0.9706  sd = 0.0065</span></span>
+<span id="cb9-6"><a href="#cb9-6" tabindex="-1"></a><span class="co">#&gt;   Max Abs. Diff.      mean = 0.0751  sd = 0.0182</span></span></code></pre></div>
 </div>
 <div id="bootstrap-analysis" class="section level3">
 <h3>Bootstrap Analysis</h3>
 <p>Bootstrapping repeatedly draws samples from the original dataset with
-replacement to estimate the model for each sample. When edges
-consistently appear across the majority of the estimated models, they
-are considered stable and significant. The bootstrap also provides
-confidence intervals and p-values for each edge weight, offering a
-quantifiable measure of uncertainty and robustness for each transition
-in the network.</p>
+replacement to estimate the model for each sample (Efron &amp;
+Tibshirani, 1994). When edges consistently appear across the majority of
+the estimated models, they are considered stable and significant. The
+bootstrap also provides confidence intervals and p-values for each edge
+weight, offering a quantifiable measure of uncertainty and robustness
+for each transition in the network.</p>
 <div class="sourceCode" id="cb10"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb10-1"><a href="#cb10-1" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">42</span>)</span>
 <span id="cb10-2"><a href="#cb10-2" tabindex="-1"></a>boot <span class="ot">&lt;-</span> <span class="fu">bootstrap_network</span>(net_tna, <span class="at">iter =</span> <span class="dv">100</span>)</span>
 <span id="cb10-3"><a href="#cb10-3" tabindex="-1"></a>boot</span>
 <span id="cb10-4"><a href="#cb10-4" tabindex="-1"></a><span class="co">#&gt;   Edge                   Mean     95% CI          p</span></span>
 <span id="cb10-5"><a href="#cb10-5" tabindex="-1"></a><span class="co">#&gt;   -----------------------------------------------</span></span>
-<span id="cb10-6"><a href="#cb10-6" tabindex="-1"></a><span class="co">#&gt;   Request → Specify    0.619  [0.584, 0.655]  ** </span></span>
-<span id="cb10-7"><a href="#cb10-7" tabindex="-1"></a><span class="co">#&gt;   Refine → Specify     0.455  [0.413, 0.502]  ** </span></span>
-<span id="cb10-8"><a href="#cb10-8" tabindex="-1"></a><span class="co">#&gt;   Command → Specify    0.281  [0.256, 0.301]  ** </span></span>
-<span id="cb10-9"><a href="#cb10-9" tabindex="-1"></a><span class="co">#&gt;   Correct → Specify    0.280  [0.249, 0.309]  ** </span></span>
-<span id="cb10-10"><a href="#cb10-10" tabindex="-1"></a><span class="co">#&gt;   Specify → Command    0.263  [0.246, 0.279]  ** </span></span>
+<span id="cb10-6"><a href="#cb10-6" tabindex="-1"></a><span class="co">#&gt;   Request → Specify      0.619  [0.584, 0.655]  ** </span></span>
+<span id="cb10-7"><a href="#cb10-7" tabindex="-1"></a><span class="co">#&gt;   Refine → Specify       0.455  [0.413, 0.502]  ** </span></span>
+<span id="cb10-8"><a href="#cb10-8" tabindex="-1"></a><span class="co">#&gt;   Command → Specify      0.281  [0.256, 0.301]  ** </span></span>
+<span id="cb10-9"><a href="#cb10-9" tabindex="-1"></a><span class="co">#&gt;   Correct → Specify      0.280  [0.249, 0.309]  ** </span></span>
+<span id="cb10-10"><a href="#cb10-10" tabindex="-1"></a><span class="co">#&gt;   Specify → Command      0.263  [0.246, 0.279]  ** </span></span>
 <span id="cb10-11"><a href="#cb10-11" tabindex="-1"></a><span class="co">#&gt;   ... and 40 more significant edges</span></span>
 <span id="cb10-12"><a href="#cb10-12" tabindex="-1"></a><span class="co">#&gt; </span></span>
 <span id="cb10-13"><a href="#cb10-13" tabindex="-1"></a><span class="co">#&gt; Bootstrap Network  [Transition Network (relative) | directed]</span></span>
@@ -735,12 +698,13 @@ in the network.</p>
 <div id="centrality-stability" class="section level3">
 <h3>Centrality Stability</h3>
 <p>Centrality measures quantify the role or importance of each state in
-the process. Centrality stability analysis quantifies how robust
-centrality rankings are to case-dropping: the CS-coefficient is the
-maximum proportion of cases that can be dropped while maintaining a
-correlation of at least 0.7 with the original centrality values. A
+the process (Freeman, 1978; Opsahl et al., 2010). Centrality stability
+analysis quantifies how robust centrality rankings are to case-dropping:
+the CS-coefficient is the maximum proportion of cases that can be
+dropped while maintaining a correlation of at least 0.7 with the
+original centrality values in at least 95% of the resamples. A
 CS-coefficient above 0.5 indicates stable rankings; below 0.25 indicates
-instability.</p>
+instability (Epskamp et al., 2018).</p>
 <div class="sourceCode" id="cb11"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb11-1"><a href="#cb11-1" tabindex="-1"></a><span class="fu">centrality_stability</span>(net_tna, <span class="at">iter =</span> <span class="dv">100</span>)</span>
 <span id="cb11-2"><a href="#cb11-2" tabindex="-1"></a><span class="co">#&gt; Centrality Stability (100 iterations, threshold = 0.7)</span></span>
 <span id="cb11-3"><a href="#cb11-3" tabindex="-1"></a><span class="co">#&gt;   Drop proportions: 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9</span></span>
@@ -760,8 +724,9 @@ exhibits a distinct transition pattern with its own set of transition
 probabilities. Identifying clusters captures the dynamics, revealing
 typical behavioral strategies that learners frequently adopt.
 <code>build_clusters()</code> computes pairwise dissimilarities between
-sequences and partitions them into <code>k</code> groups, then builds a
-separate network for each cluster (López-Pernas et al., 2025).</p>
+sequences and partitions them into <code>k</code> groups; passing the
+clustering to <code>build_network()</code> then builds a separate
+network for each cluster (López-Pernas et al., 2025).</p>
 <div class="sourceCode" id="cb12"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb12-1"><a href="#cb12-1" tabindex="-1"></a>Cls <span class="ot">&lt;-</span> <span class="fu">build_clusters</span>(net_tna, <span class="at">k =</span> <span class="dv">3</span>)</span>
 <span id="cb12-2"><a href="#cb12-2" tabindex="-1"></a>Clusters <span class="ot">&lt;-</span> <span class="fu">build_network</span>(Cls, <span class="at">method =</span> <span class="st">&quot;tna&quot;</span>)</span>
 <span id="cb12-3"><a href="#cb12-3" tabindex="-1"></a>Clusters</span>
@@ -781,14 +746,35 @@ corrective — by randomly reassigning sequences to groups while
 preserving internal sequential structure, it constructs null
 distributions for edge-level differences. Only differences that exceed
 this null distribution constitute evidence of genuine structural
-divergence rather than algorithmic artifacts.</p>
-<div class="sourceCode" id="cb13"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb13-1"><a href="#cb13-1" tabindex="-1"></a>perm <span class="ot">&lt;-</span> <span class="fu">permutation</span>(Clusters<span class="sc">$</span><span class="st">`</span><span class="at">Cluster 1</span><span class="st">`</span>, Clusters<span class="sc">$</span><span class="st">`</span><span class="at">Cluster 2</span><span class="st">`</span>,</span>
-<span id="cb13-2"><a href="#cb13-2" tabindex="-1"></a>                         <span class="at">iter =</span> <span class="dv">100</span>)</span>
-<span id="cb13-3"><a href="#cb13-3" tabindex="-1"></a>perm</span>
-<span id="cb13-4"><a href="#cb13-4" tabindex="-1"></a><span class="co">#&gt; Permutation Test: Transition Network (relative probabilities) [directed]</span></span>
-<span id="cb13-5"><a href="#cb13-5" tabindex="-1"></a><span class="co">#&gt;   Iterations: 100  |  Alpha: 0.05</span></span>
-<span id="cb13-6"><a href="#cb13-6" tabindex="-1"></a><span class="co">#&gt;   Nodes: 9  |  Edges tested: 81  |  Significant: 9</span></span>
-<span id="cb13-7"><a href="#cb13-7" tabindex="-1"></a><span class="co">#&gt;   Global test (networks differ overall?): M = 2.587 (p = 0.0099)  |  S = 0.244 (p = 0.0099)</span></span></code></pre></div>
+divergence rather than algorithmic artifacts. Given the grouped network,
+<code>permutation()</code> tests every pair of clusters in one call.</p>
+<div class="sourceCode" id="cb13"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb13-1"><a href="#cb13-1" tabindex="-1"></a>perm <span class="ot">&lt;-</span> <span class="fu">permutation</span>(Clusters, <span class="at">iter =</span> <span class="dv">100</span>)</span>
+<span id="cb13-2"><a href="#cb13-2" tabindex="-1"></a>perm</span>
+<span id="cb13-3"><a href="#cb13-3" tabindex="-1"></a><span class="co">#&gt; Grouped Permutation Test</span></span>
+<span id="cb13-4"><a href="#cb13-4" tabindex="-1"></a><span class="co">#&gt; Groups: Cluster 1 vs Cluster 2, Cluster 1 vs Cluster 3, Cluster 2 vs Cluster 3 </span></span>
+<span id="cb13-5"><a href="#cb13-5" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb13-6"><a href="#cb13-6" tabindex="-1"></a><span class="co">#&gt; -- Cluster 1 vs Cluster 2 --</span></span>
+<span id="cb13-7"><a href="#cb13-7" tabindex="-1"></a><span class="co">#&gt; Permutation Test: Transition Network (relative probabilities) [directed]</span></span>
+<span id="cb13-8"><a href="#cb13-8" tabindex="-1"></a><span class="co">#&gt;   Iterations: 100  |  Alpha: 0.05</span></span>
+<span id="cb13-9"><a href="#cb13-9" tabindex="-1"></a><span class="co">#&gt;   Nodes: 9  |  Edges tested: 81  |  Significant: 9</span></span>
+<span id="cb13-10"><a href="#cb13-10" tabindex="-1"></a><span class="co">#&gt;   Global test (networks differ overall?): M = 2.587 (p = 0.0099)  |  S = 0.244 (p = 0.0099)</span></span>
+<span id="cb13-11"><a href="#cb13-11" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb13-12"><a href="#cb13-12" tabindex="-1"></a><span class="co">#&gt; -- Cluster 1 vs Cluster 3 --</span></span>
+<span id="cb13-13"><a href="#cb13-13" tabindex="-1"></a><span class="co">#&gt; Permutation Test: Transition Network (relative probabilities) [directed]</span></span>
+<span id="cb13-14"><a href="#cb13-14" tabindex="-1"></a><span class="co">#&gt;   Iterations: 100  |  Alpha: 0.05</span></span>
+<span id="cb13-15"><a href="#cb13-15" tabindex="-1"></a><span class="co">#&gt;   Nodes: 9  |  Edges tested: 81  |  Significant: 13</span></span>
+<span id="cb13-16"><a href="#cb13-16" tabindex="-1"></a><span class="co">#&gt;   Global test (networks differ overall?): M = 2.336 (p = 0.0099)  |  S = 0.116 (p = 0.198)</span></span>
+<span id="cb13-17"><a href="#cb13-17" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb13-18"><a href="#cb13-18" tabindex="-1"></a><span class="co">#&gt; -- Cluster 2 vs Cluster 3 --</span></span>
+<span id="cb13-19"><a href="#cb13-19" tabindex="-1"></a><span class="co">#&gt; Permutation Test: Transition Network (relative probabilities) [directed]</span></span>
+<span id="cb13-20"><a href="#cb13-20" tabindex="-1"></a><span class="co">#&gt;   Iterations: 100  |  Alpha: 0.05</span></span>
+<span id="cb13-21"><a href="#cb13-21" tabindex="-1"></a><span class="co">#&gt;   Nodes: 9  |  Edges tested: 81  |  Significant: 15</span></span>
+<span id="cb13-22"><a href="#cb13-22" tabindex="-1"></a><span class="co">#&gt;   Global test (networks differ overall?): M = 3.012 (p = 0.0099)  |  S = 0.181 (p = 0.0594)</span></span></code></pre></div>
+<p>All three pairs of clusters differ overall: the global statistic M
+(the sum of the absolute edge differences) has p = 0.0099, the smallest
+value 100 permutations can give, and 9 to 15 of the 81 transitions
+differ per pair. With <code>iter = 100</code> the p-values are coarse; a
+reported analysis would use the default 1,000.</p>
 </div>
 </div>
 <div id="post-hoc-covariate-analysis" class="section level2">
@@ -801,8 +787,9 @@ patterns alone, and the researcher then asks whether those patterns are
 associated with external variables.</p>
 <p>The <code>group_regulation_long</code> dataset contains
 self-regulated learning sequences annotated with an
-<code>Achiever</code> covariate distinguishing high and low
-achievers.</p>
+<code>Achiever</code> covariate distinguishing high and low achievers.
+It was synthetically generated from the <code>group_regulation</code>
+dataset of the tna package (Tikka et al., 2025).</p>
 <div class="sourceCode" id="cb14"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb14-1"><a href="#cb14-1" tabindex="-1"></a><span class="fu">data</span>(<span class="st">&quot;group_regulation_long&quot;</span>)</span>
 <span id="cb14-2"><a href="#cb14-2" tabindex="-1"></a>net_GR <span class="ot">&lt;-</span> <span class="fu">build_network</span>(group_regulation_long, <span class="at">method =</span> <span class="st">&quot;tna&quot;</span>,</span>
 <span id="cb14-3"><a href="#cb14-3" tabindex="-1"></a>                        <span class="at">action =</span> <span class="st">&quot;Action&quot;</span>, <span class="at">actor =</span> <span class="st">&quot;Actor&quot;</span>,</span>
@@ -810,7 +797,7 @@ achievers.</p>
 <div class="sourceCode" id="cb15"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb15-1"><a href="#cb15-1" tabindex="-1"></a><span class="co"># Default estimator = &quot;auto&quot; inspects the cluster x covariate cross-tab</span></span>
 <span id="cb15-2"><a href="#cb15-2" tabindex="-1"></a><span class="co"># and picks firth (brglm2, bias-reduced) only when rare cells signal</span></span>
 <span id="cb15-3"><a href="#cb15-3" tabindex="-1"></a><span class="co"># separation risk; otherwise it uses the much faster nnet::multinom.</span></span>
-<span id="cb15-4"><a href="#cb15-4" tabindex="-1"></a><span class="co"># With Achiever balanced 50/50, multinom is selected (~0.5 s vs ~85 s).</span></span>
+<span id="cb15-4"><a href="#cb15-4" tabindex="-1"></a><span class="co"># With Achiever balanced 50/50, multinom is selected.</span></span>
 <span id="cb15-5"><a href="#cb15-5" tabindex="-1"></a>Post <span class="ot">&lt;-</span> <span class="fu">build_clusters</span>(net_GR, <span class="at">k =</span> <span class="dv">2</span>, <span class="at">covariates =</span> <span class="fu">c</span>(<span class="st">&quot;Achiever&quot;</span>))</span>
 <span id="cb15-6"><a href="#cb15-6" tabindex="-1"></a><span class="fu">summary</span>(Post)</span>
 <span id="cb15-7"><a href="#cb15-7" tabindex="-1"></a><span class="co">#&gt; Sequence Clustering Summary</span></span>
@@ -851,15 +838,18 @@ achievers.</p>
 <div id="theoretical-grounding-1" class="section level2">
 <h2>Theoretical Grounding</h2>
 <p>Psychological network analysis estimates the conditional dependency
-structure among a set of variables. Variables (e.g., symptoms, traits,
-behaviors) are represented as nodes, and edges represent partial
-correlations — the association between two variables after controlling
-for all others. This approach reveals which variables are directly
-connected versus those whose association is mediated through other
-variables (Saqr et al., 2024).</p>
+structure among a set of variables (Borsboom et al., 2021; Epskamp &amp;
+Fried, 2018). Variables (e.g., symptoms, traits, behaviors) are
+represented as nodes, and edges represent partial correlations — the
+association between two variables after controlling for all others. This
+approach reveals which variables are directly connected versus those
+whose association is mediated through other variables (Saqr et al.,
+2024).</p>
 <p><code>Nestimate</code> supports three estimation methods for
-psychological networks, all accessed through the same
-<code>build_network()</code> interface:</p>
+continuous psychological data, all accessed through the same
+<code>build_network()</code> interface (binary data use
+<code>method = &quot;ising&quot;</code>, mixed continuous and categorical data
+<code>method = &quot;mgm&quot;</code>):</p>
 <ul>
 <li><strong>Correlation networks</strong> (<code>method = &quot;cor&quot;</code>)
 estimate pairwise Pearson correlations and produce fully connected
@@ -900,64 +890,128 @@ al., 2025).</p>
 <h2>Regularized Network (EBICglasso)</h2>
 <p>The graphical lasso applies L1 regularization to the precision matrix
 (the inverse of the covariance matrix), producing a sparse network where
-weak or unreliable edges are shrunk to exactly zero. The
-<code>gamma</code> parameter controls sparsity through EBIC model
-selection — higher values yield sparser networks.</p>
+weak or unreliable edges are shrunk to exactly zero (Friedman et al.,
+2008). The <code>gamma</code> parameter controls sparsity through EBIC
+model selection (Foygel &amp; Drton, 2010) — higher values yield sparser
+networks.</p>
 <div class="sourceCode" id="cb18"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb18-1"><a href="#cb18-1" tabindex="-1"></a>net_glasso <span class="ot">&lt;-</span> <span class="fu">build_network</span>(chatgpt_srl, <span class="at">method =</span> <span class="st">&quot;glasso&quot;</span>,</span>
 <span id="cb18-2"><a href="#cb18-2" tabindex="-1"></a>                            <span class="at">params =</span> <span class="fu">list</span>(<span class="at">gamma =</span> <span class="fl">0.5</span>))</span>
 <span id="cb18-3"><a href="#cb18-3" tabindex="-1"></a>net_glasso</span>
 <span id="cb18-4"><a href="#cb18-4" tabindex="-1"></a><span class="co">#&gt; Partial Correlation Network (EBICglasso) [undirected]</span></span>
 <span id="cb18-5"><a href="#cb18-5" tabindex="-1"></a><span class="co">#&gt;   Sample size: 1000</span></span>
 <span id="cb18-6"><a href="#cb18-6" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb18-7"><a href="#cb18-7" tabindex="-1"></a><span class="co">#&gt;   Weight matrix:</span></span>
-<span id="cb18-8"><a href="#cb18-8" tabindex="-1"></a><span class="co">#&gt;       CSU IV SE SR TA</span></span>
-<span id="cb18-9"><a href="#cb18-9" tabindex="-1"></a><span class="co">#&gt;   CSU   0  0  0  0  0</span></span>
-<span id="cb18-10"><a href="#cb18-10" tabindex="-1"></a><span class="co">#&gt;   IV    0  0  0  0  0</span></span>
-<span id="cb18-11"><a href="#cb18-11" tabindex="-1"></a><span class="co">#&gt;   SE    0  0  0  0  0</span></span>
-<span id="cb18-12"><a href="#cb18-12" tabindex="-1"></a><span class="co">#&gt;   SR    0  0  0  0  0</span></span>
-<span id="cb18-13"><a href="#cb18-13" tabindex="-1"></a><span class="co">#&gt;   TA    0  0  0  0  0 </span></span>
-<span id="cb18-14"><a href="#cb18-14" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb18-15"><a href="#cb18-15" tabindex="-1"></a><span class="co">#&gt;   Predictability (R²):</span></span>
-<span id="cb18-16"><a href="#cb18-16" tabindex="-1"></a><span class="co">#&gt;   CSU           0.000  </span></span>
-<span id="cb18-17"><a href="#cb18-17" tabindex="-1"></a><span class="co">#&gt;   IV            0.000  </span></span>
-<span id="cb18-18"><a href="#cb18-18" tabindex="-1"></a><span class="co">#&gt;   SE            0.000  </span></span>
-<span id="cb18-19"><a href="#cb18-19" tabindex="-1"></a><span class="co">#&gt;   SR            0.000  </span></span>
-<span id="cb18-20"><a href="#cb18-20" tabindex="-1"></a><span class="co">#&gt;   TA            0.000  </span></span>
-<span id="cb18-21"><a href="#cb18-21" tabindex="-1"></a><span class="co">#&gt; </span></span>
-<span id="cb18-22"><a href="#cb18-22" tabindex="-1"></a><span class="co">#&gt;   Gamma: 0.50  |  Lambda: 0.0517</span></span></code></pre></div>
+<span id="cb18-7"><a href="#cb18-7" tabindex="-1"></a><span class="co">#&gt;   No edges: every weight is zero.</span></span>
+<span id="cb18-8"><a href="#cb18-8" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb18-9"><a href="#cb18-9" tabindex="-1"></a><span class="co">#&gt;   extract_edges(include_self = TRUE) lists every edge; extract_transition_matrix() gives the weight matrix.</span></span>
+<span id="cb18-10"><a href="#cb18-10" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb18-11"><a href="#cb18-11" tabindex="-1"></a><span class="co">#&gt;   Predictability (R²):</span></span>
+<span id="cb18-12"><a href="#cb18-12" tabindex="-1"></a><span class="co">#&gt;   CSU           0.000  </span></span>
+<span id="cb18-13"><a href="#cb18-13" tabindex="-1"></a><span class="co">#&gt;   IV            0.000  </span></span>
+<span id="cb18-14"><a href="#cb18-14" tabindex="-1"></a><span class="co">#&gt;   SE            0.000  </span></span>
+<span id="cb18-15"><a href="#cb18-15" tabindex="-1"></a><span class="co">#&gt;   SR            0.000  </span></span>
+<span id="cb18-16"><a href="#cb18-16" tabindex="-1"></a><span class="co">#&gt;   TA            0.000  </span></span>
+<span id="cb18-17"><a href="#cb18-17" tabindex="-1"></a><span class="co">#&gt; </span></span>
+<span id="cb18-18"><a href="#cb18-18" tabindex="-1"></a><span class="co">#&gt;   Gamma: 0.50  |  Lambda: 0.0517</span></span></code></pre></div>
 </div>
+</div>
+<div id="how-to-cite-this-article" class="section level1">
+<h1>How to cite this article</h1>
+<p>Saqr, M., López-Pernas, S., &amp; Misiejuk, K. (2026). <em>Network
+estimation and analysis with Nestimate</em>. Nestimate. <a href="https://doi.org/10.5281/zenodo.24528510" class="uri">https://doi.org/10.5281/zenodo.24528510</a> · <a href="https://pak.dynasite.org/Nestimate/articles/transition-networks.html">HTML</a>
+· <a href="https://pak.dynasite.org/Nestimate/pdf/transition-networks.pdf">PDF</a></p>
 </div>
 <div id="references" class="section level1">
 <h1>References</h1>
-<p>Saqr, M. (2024). Temporal Network Analysis: Introduction, Methods and
-Analysis with R. In M. Saqr &amp; S. López-Pernas (Eds.), <em>Learning
-Analytics Methods and Tutorials: A Practical Guide Using R</em>.
-Springer. <a href="https://lamethods.org/book1/chapters/ch17-temporal-networks/ch17-tna.html" class="uri">https://lamethods.org/book1/chapters/ch17-temporal-networks/ch17-tna.html</a></p>
+<p>Borsboom, D., Deserno, M. K., Rhemtulla, M., Epskamp, S., Fried, E.
+I., McNally, R. J., Robinaugh, D. J., Perugini, M., Dalege, J.,
+Costantini, G., Isvoranu, A.-M., Wysocki, A. C., van Borkulo, C. D., van
+Bork, R., &amp; Waldorp, L. J. (2021). Network analysis of multivariate
+data in psychological science. <em>Nature Reviews Methods Primers</em>,
+1, 58. <a href="https://doi.org/10.1038/s43586-021-00055-w" class="uri">https://doi.org/10.1038/s43586-021-00055-w</a></p>
+<p>Efron, B., &amp; Tibshirani, R. J. (1994). <em>An introduction to the
+bootstrap</em>. Chapman and Hall/CRC. <a href="https://doi.org/10.1201/9780429246593" class="uri">https://doi.org/10.1201/9780429246593</a></p>
+<p>Epskamp, S., &amp; Fried, E. I. (2018). A tutorial on regularized
+partial correlation networks. <em>Psychological Methods</em>, 23(4),
+617–634. <a href="https://doi.org/10.1037/met0000167" class="uri">https://doi.org/10.1037/met0000167</a></p>
+<p>Epskamp, S., Borsboom, D., &amp; Fried, E. I. (2018). Estimating
+psychological networks and their accuracy: A tutorial paper.
+<em>Behavior Research Methods</em>, 50(1), 195–212. <a href="https://doi.org/10.3758/s13428-017-0862-1" class="uri">https://doi.org/10.3758/s13428-017-0862-1</a></p>
+<p>Foygel, R., &amp; Drton, M. (2010). Extended Bayesian information
+criteria for Gaussian graphical models. <em>Advances in Neural
+Information Processing Systems</em>, 23, 604–612.</p>
+<p>Freeman, L. C. (1978). Centrality in social networks conceptual
+clarification. <em>Social Networks</em>, 1(3), 215–239. <a href="https://doi.org/10.1016/0378-8733(78)90021-7" class="uri">https://doi.org/10.1016/0378-8733(78)90021-7</a></p>
+<p>Friedman, J., Hastie, T., &amp; Tibshirani, R. (2008). Sparse inverse
+covariance estimation with the graphical lasso. <em>Biostatistics</em>,
+9(3), 432–441. <a href="https://doi.org/10.1093/biostatistics/kxm045" class="uri">https://doi.org/10.1093/biostatistics/kxm045</a></p>
+<p>Holme, P. (2015). Modern temporal network theory: A colloquium.
+<em>The European Physical Journal B</em>, 88(9), 234. <a href="https://doi.org/10.1140/epjb/e2015-60657-4" class="uri">https://doi.org/10.1140/epjb/e2015-60657-4</a></p>
+<p>Holme, P., &amp; Saramäki, J. (2012). Temporal networks. <em>Physics
+Reports</em>, 519(3), 97–125. <a href="https://doi.org/10.1016/j.physrep.2012.03.001" class="uri">https://doi.org/10.1016/j.physrep.2012.03.001</a></p>
+<p>López-Pernas, S., Tikka, S., &amp; Saqr, M. (2025). Mining patterns
+and clusters with transition network analysis: A heterogeneity approach.
+In M. Saqr &amp; S. López-Pernas (Eds.), <em>Advanced learning analytics
+methods: AI, precision and complexity</em> (pp. 447–468). Springer. <a href="https://doi.org/10.1007/978-3-031-95365-1_17" class="uri">https://doi.org/10.1007/978-3-031-95365-1_17</a></p>
+<p>Misiejuk, K., López-Pernas, S., Oliveira, E., Rinja, D., &amp; Saqr,
+M. (2026). It takes two to vibe code: Profiling student-AI programming
+interactions processes and their high order structure. In
+<em>Proceedings of the 26th Koli Calling International Conference on
+Computing Education Research</em> (pp. 1–11). ACM. <a href="https://doi.org/10.1145/3856208.3856254" class="uri">https://doi.org/10.1145/3856208.3856254</a></p>
+<p>Newman, M. (2018). <em>Networks</em> (2nd ed.). Oxford University
+Press. <a href="https://doi.org/10.1093/oso/9780198805090.001.0001" class="uri">https://doi.org/10.1093/oso/9780198805090.001.0001</a></p>
+<p>Opsahl, T., Agneessens, F., &amp; Skvoretz, J. (2010). Node
+centrality in weighted networks: Generalizing degree and shortest paths.
+<em>Social Networks</em>, 32(3), 245–251. <a href="https://doi.org/10.1016/j.socnet.2010.03.006" class="uri">https://doi.org/10.1016/j.socnet.2010.03.006</a></p>
+<p>Peeters, W., Saqr, M., &amp; Viberg, O. (2020). Applying learning
+analytics to map students’ self-regulated learning tactics in an
+academic writing course. In <em>Proceedings of the 28th International
+Conference on Computers in Education (ICCE 2020)</em> (pp. 245–254).</p>
 <p>Saqr, M., Beck, E., &amp; López-Pernas, S. (2024). Psychological
-Networks: A Modern Approach to Analysis of Learning and Complex Learning
-Processes. In M. Saqr &amp; S. López-Pernas (Eds.), <em>Learning
-Analytics Methods and Tutorials: A Practical Guide Using R</em>.
-Springer. <a href="https://lamethods.org/book1/chapters/ch19-psychological-networks/ch19-psych.html" class="uri">https://lamethods.org/book1/chapters/ch19-psychological-networks/ch19-psych.html</a></p>
+networks: A modern approach to analysis of learning and complex learning
+processes. In M. Saqr &amp; S. López-Pernas (Eds.), <em>Learning
+analytics methods and tutorials: A practical guide using R</em>
+(pp. 639–671). Springer. <a href="https://doi.org/10.1007/978-3-031-54464-4_19" class="uri">https://doi.org/10.1007/978-3-031-54464-4_19</a></p>
+<p>Saqr, M., López-Pernas, S., &amp; Misiejuk, K. (2026). Nestimate: An
+R package for dynamic, probabilistic, and high order network analysis.
+<em>Applied Psychological Measurement</em>. <a href="https://doi.org/10.1177/01466216261472019" class="uri">https://doi.org/10.1177/01466216261472019</a></p>
 <p>Saqr, M., López-Pernas, S., &amp; Tikka, S. (2025a). Mapping
-Relational Dynamics with Transition Network Analysis: A Primer and
-Tutorial. In M. Saqr &amp; S. López-Pernas (Eds.), <em>Advanced Learning
-Analytics Methods: AI, Precision and Complexity</em>. Springer Nature
-Switzerland. <a href="https://lamethods.org/book2/chapters/ch15-tna/ch15-tna.html" class="uri">https://lamethods.org/book2/chapters/ch15-tna/ch15-tna.html</a></p>
+relational dynamics with transition network analysis: A primer and
+tutorial. In M. Saqr &amp; S. López-Pernas (Eds.), <em>Advanced learning
+analytics methods: AI, precision and complexity</em> (pp. 371–411).
+Springer. <a href="https://doi.org/10.1007/978-3-031-95365-1_15" class="uri">https://doi.org/10.1007/978-3-031-95365-1_15</a></p>
+<p>Saqr, M., López-Pernas, S., &amp; Tikka, S. (2025b). Capturing the
+breadth and dynamics of the temporal processes with frequency transition
+network analysis: A primer and tutorial. In M. Saqr &amp; S.
+López-Pernas (Eds.), <em>Advanced learning analytics methods: AI,
+precision and complexity</em> (pp. 413–446). Springer. <a href="https://doi.org/10.1007/978-3-031-95365-1_16" class="uri">https://doi.org/10.1007/978-3-031-95365-1_16</a></p>
 <p>Saqr, M., López-Pernas, S., Törmänen, T., Kaliisa, R., Misiejuk, K.,
-&amp; Tikka, S. (2025b). Transition network analysis: A novel framework
+&amp; Tikka, S. (2025c). Transition network analysis: A novel framework
 for modeling, visualizing, and identifying the temporal patterns of
-learners and learning processes. <em>Proceedings of the 15th
-International Learning Analytics and Knowledge Conference (LAK25)</em>.
-ACM. <a href="https://doi.org/10.1145/3706468.3706513" class="uri">https://doi.org/10.1145/3706468.3706513</a></p>
-<p>López-Pernas, S., Tikka, S., &amp; Saqr, M. (2025). Mining Patterns
-and Clusters with Transition Network Analysis: A Heterogeneity Approach.
-In M. Saqr &amp; S. López-Pernas (Eds.), <em>Advanced Learning Analytics
-Methods: AI, Precision and Complexity</em>. Springer Nature Switzerland.
-<a href="https://lamethods.org/book2/chapters/ch17-tna-clusters/ch17-tna-clusters.html" class="uri">https://lamethods.org/book2/chapters/ch17-tna-clusters/ch17-tna-clusters.html</a></p>
-<p>Vogelsmeier, L.V.D.E., Oliveira, E., Misiejuk, K., López-Pernas, S.,
-&amp; Saqr, M. (2025). Delving into the psychology of Machines:
+learners and learning processes. In <em>Proceedings of the 15th
+International Learning Analytics and Knowledge Conference (LAK25)</em>
+(pp. 351–361). ACM. <a href="https://doi.org/10.1145/3706468.3706513" class="uri">https://doi.org/10.1145/3706468.3706513</a></p>
+<p>Saqr, M., Misiejuk, K., &amp; López-Pernas, S. (2026). Human-AI
+collaboration or obedient and often clueless AI in instruct, serve,
+repeat dynamics? <em>The Internet and Higher Education</em>, 70, 101087.
+<a href="https://doi.org/10.1016/j.iheduc.2026.101087" class="uri">https://doi.org/10.1016/j.iheduc.2026.101087</a></p>
+<p>Saqr, M., Nouri, J., &amp; Fors, U. (2019). Time to focus on the
+temporal dimension of learning: A learning analytics study of the
+temporal patterns of students’ interactions and self-regulation.
+<em>International Journal of Technology Enhanced Learning</em>, 11(4),
+398–412. <a href="https://doi.org/10.1504/IJTEL.2019.102549" class="uri">https://doi.org/10.1504/IJTEL.2019.102549</a></p>
+<p>Sarkar, A., &amp; Drosos, I. (2025). Vibe coding: Programming through
+conversation with artificial intelligence. In <em>Proceedings of the
+36th Annual Conference of the Psychology of Programming Interest Group
+(PPIG 2025)</em>. <a href="https://doi.org/10.48550/arXiv.2506.23253" class="uri">https://doi.org/10.48550/arXiv.2506.23253</a></p>
+<p>Tikka, S., López-Pernas, S., &amp; Saqr, M. (2025). tna: An R package
+for transition network analysis. <em>Applied Psychological
+Measurement</em>, 49(6), 326–328. <a href="https://doi.org/10.1177/01466216251348840" class="uri">https://doi.org/10.1177/01466216251348840</a></p>
+<p>Vogelsmeier, L. V. D. E., Oliveira, E., Misiejuk, K., López-Pernas,
+S., &amp; Saqr, M. (2025). Delving into the psychology of machines:
 Exploring the structure of self-regulated learning via LLM-generated
 survey responses. <em>Computers in Human Behavior</em>, 173, 108769. <a href="https://doi.org/10.1016/j.chb.2025.108769" class="uri">https://doi.org/10.1016/j.chb.2025.108769</a></p>
+<p>Wasserman, S., &amp; Faust, K. (1994). <em>Social network analysis:
+Methods and applications</em>. Cambridge University Press. <a href="https://doi.org/10.1017/CBO9780511815478" class="uri">https://doi.org/10.1017/CBO9780511815478</a></p>
 </div>
 
 

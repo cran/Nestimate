@@ -1,68 +1,113 @@
-#' Window-based Transition Network Analysis
+#' Build a window-based transition network from one-hot data
 #'
 #' @description
-#' Computes networks from one-hot (binary indicator) data using temporal
-#' windowing. Supports transition (directed), co-occurrence (undirected),
-#' or both network types.
+#' `wtna()` builds a network from one-hot data, where each row is a time
+#' point and each code column holds 1 when that code is active, by counting
+#' codes across windows of consecutive rows. It returns a directed
+#' transition network (codes active in one window, followed by codes active
+#' in the next), an undirected co-occurrence network (codes active in the
+#' same window), or both. With `actor`, each actor's rows are counted on
+#' their own and the counts summed, so no window spans two actors. The
+#' networks are the ones `build_network(method = "wtna")` and
+#' `build_network(method = "wtna_cooccurrence")` estimate.
 #'
-#' @param data Data frame with one-hot encoded columns (0/1 binary).
-#' @param method Character. Network type: \code{"transition"} (directed),
-#'   \code{"cooccurrence"} (undirected), or \code{"both"} (returns list of
-#'   two networks). Default: \code{"transition"}.
-#' @param type Character. Output type: \code{"frequency"} (raw counts) or
-#'   \code{"relative"} (row-normalized probabilities). Default: \code{"frequency"}.
-#'   Note that \code{type = "relative"} applied to \code{method = "cooccurrence"}
-#'   produces an asymmetric matrix (conditional co-occurrence given row state),
-#'   not a symmetric undirected weight matrix - use \code{type = "frequency"}
-#'   if symmetric co-occurrence counts are required.
-#' @param codes Character vector or NULL. Names of the one-hot columns to use.
-#'   If NULL, auto-detects binary columns. Default: NULL.
-#' @param window_size Integer (>= 1). Number of consecutive rows to aggregate
-#'   per window. Default: 3 (windowed pairwise between-window counting). Set
-#'   \code{window_size = 1} for ordinary consecutive (t -> t+1) transitions
-#'   with no windowing.
-#' @param mode Character. Window mode: \code{"non-overlapping"} (fixed, separate
-#'   windows) or \code{"overlapping"} (rolling, step = 1).
-#'   Default: \code{"non-overlapping"}.
-#' @param actor Character or NULL. Name of the actor/ID column for per-group
-#'   computation. If NULL, treats all rows as one group. Default: NULL.
+#' The weights count pairs of active codes, not events: a row with several
+#' active codes adds to several edges at once, and a larger window pairs
+#' more rows. Compare networks built with the same `window_size` and
+#' `mode`. How far the weights move under resampling of actors is checked
+#' with [bootstrap_network()], and two networks are compared with
+#' [permutation()]; both need `actor`, since rows without it form a single
+#' unit.
 #'
-#' @return For \code{method = "transition"} or \code{"cooccurrence"}: a
-#'   \code{c("netobject", "cograph_network")} object (see
-#'   \code{\link{build_network}}) with \code{method} set to
-#'   \code{"wtna_transition"} or \code{"wtna_cooccurrence"},
-#'   \code{directed = TRUE} only for transitions, and the windowing
-#'   settings (\code{type}, \code{window_size}, \code{mode}, \code{codes},
-#'   \code{actor}) recorded in \code{$params}. Transition networks also
-#'   carry \code{$initial}, the per-actor-averaged initial state
-#'   distribution.
+#' @param data A data frame or matrix whose rows are time points, in order,
+#'   holding the one-hot code columns and, optionally, the `actor` column.
+#'   A column named in `codes` may hold only 0, 1 or missing; a missing
+#'   cell counts as inactive, and any other value raises an error of class
+#'   `nestimate_bad_input`. Under the default `codes = NULL` such a column
+#'   is not read as a code.
+#' @param method The network to build: `"transition"` (default), directed,
+#'   from the codes of one window to those of the next; `"cooccurrence"`,
+#'   undirected, between the codes of the same window; or `"both"`, which
+#'   returns the two networks together as a `wtna_mixed`.
+#' @param type The weights: `"frequency"` (default) keeps the counts, and
+#'   `"relative"` divides each row by its sum (a row without counts stays
+#'   zero). On a co-occurrence network `"relative"` gives an asymmetric
+#'   matrix, the co-occurrence conditional on the row's code, so the
+#'   network is then directed (each cell its own edge); keep `"frequency"`
+#'   when symmetric counts are needed.
+#' @param codes The one-hot columns, as names, as column positions, or as a
+#'   single `"first:last"` string naming a range of adjacent columns.
+#'   Default `NULL`, every numeric or logical column holding only 0, 1 and
+#'   missing values, except `actor`. At least two codes are needed, and a
+#'   name that is not a column stops `wtna()`.
+#' @param window_size The number of consecutive rows in a window, a whole
+#'   number of at least 1. Default `3`. With `1` there is no windowing:
+#'   transitions are counted from each row to the next, and co-occurrence
+#'   within each row, and `mode` is ignored.
+#' @param mode How windows are formed when `window_size` is above 1.
+#'   `"non-overlapping"` (default) cuts the rows into consecutive, separate
+#'   blocks of `window_size` rows. `"overlapping"` first replaces the rows
+#'   by one row per sliding window of `window_size` rows (step 1), marking
+#'   a code active when it is active in any of them, so n rows give
+#'   n - `window_size` + 1 windows, and then counts those in blocks of
+#'   `window_size`, as `tna::import_onehot(window_type = "sliding")` does.
+#' @param actor The column, or columns, naming who each row belongs to.
+#'   The counts are computed per actor (per combination of values, for
+#'   several columns) and summed. Default `NULL`, all rows as one sequence.
+#'   A missing identifier raises an error of class `nestimate_bad_input`,
+#'   and a name that is not a column stops `wtna()`. With several columns,
+#'   the initial-state distribution groups the rows by the first column
+#'   only.
 #'
-#'   For \code{method = "both"}: a \code{wtna_mixed} object - a list with
-#'   elements \code{$transition} and \code{$cooccurrence} (each a
-#'   \code{netobject} as above) and \code{$method = "wtna_both"}.
+#' @return For `method = "transition"` or `"cooccurrence"`: a `netobject`, as [build_network()] returns it, with `method` set to `"wtna_transition"` or `"wtna_cooccurrence"`. `print()`
+#'   shows the weights and, for transitions, the initial probabilities;
+#'   
+#' * [extract_edges()] gives one row per edge;
+#' * [extract_initial_probs()] gives the initial-state distribution of a transition network;
+#' * `cograph::splot()` draws it;
+#' * [bootstrap_network()] resamples its actors, and [permutation()] compares it with a second network by permuting actors.
+#' 
+#'  It is directed
+#'   only for transitions, holds the input as given in `data`,
+#'   and records the windowing settings (`type`, `window_size`, `mode`,
+#'   `codes`, `actor`) in `params`. A transition network also stores the
+#'   initial-state distribution in `initial`: for each actor (the first
+#'   `actor` column when there are several), the codes active in its first
+#'   row with an active code share its weight equally, and the shares are
+#'   averaged over actors (without `actor`, the first row with an active
+#'   code in the whole data).
+#'
+#'   For `method = "both"`: a `wtna_mixed` object, a list of the
+#'   `transition` and `cooccurrence` networks (each a `netobject` as above)
+#'   and `method = "wtna_both"`. Its `print()` gives the node and edge
+#'   counts of each network and returns its input invisibly;
+#'   [bootstrap_network()] and [permutation()] test both networks.
 #'
 #' @details
-#' \strong{Transitions}: Uses \code{crossprod(X[-n,], X[-1,])} to count
-#' how often state i is active at time t AND state j at time t+1.
+#' \strong{Transitions}: with `window_size = 1`, `crossprod(X[-n, ], X[-1, ])`
+#' counts how often code i is active in row t and code j in row t + 1. With
+#' larger windows, every row of a window is paired with every row of the
+#' next window, which is the outer product of the two windows' column sums;
+#' a final, shorter window is counted as the successor of the last full
+#' one.
 #'
-#' \strong{Co-occurrence}: Uses \code{crossprod(X)} to count states that are
-#' simultaneously active in the same row.
+#' \strong{Co-occurrence}: with `window_size = 1`, `crossprod(X)` counts the
+#' codes active in the same row, so the diagonal is how often each code is
+#' active. With larger windows, every row of a window is paired with every
+#' row of the same window, itself included, which is the outer product of
+#' the window's column sums.
 #'
-#' \strong{Windowing}: For \code{window_size > 1}, rows are aggregated into
-#' windows before computing networks. Non-overlapping windows are fixed,
-#' separate blocks; overlapping windows roll forward one row at a time.
-#' Within each window, any active indicator (1) in any row makes that state
-#' active for the window.
+#' \strong{Windows}: in non-overlapping windows a code counts once for each
+#' row it is active in. These counts follow tna's windowed algorithm.
 #'
-#' \strong{Per-actor}: When \code{actor} is specified, networks are computed
-#' per group and summed.
+#' \strong{Per actor}: with `actor`, the counts are computed per group and
+#' summed.
 #'
 #' @examples
 #' oh <- matrix(c(1,0,0, 0,1,0, 0,0,1, 1,0,0), nrow = 4, byrow = TRUE,
 #'              dimnames = list(NULL, c("A","B","C")))
 #' w <- wtna(oh)
 #'
-#' \donttest{
 #' # Simple one-hot data
 #' df <- data.frame(
 #'   A = c(1, 0, 1, 0, 1),
@@ -76,14 +121,12 @@
 #'
 #' # Both networks
 #' nets <- wtna(df, method = "both")
-#' print(nets$transition)
-#' print(nets$cooccurrence)
+#' print(nets)   # the transition and the co-occurrence network
 #'
 #' # With windowing
 #' net <- wtna(df, window_size = 2, mode = "non-overlapping")
-#' }
 #'
-#' @seealso \code{\link{build_network}}, \code{\link{prepare_onehot}}
+#' @seealso \code{\link{build_network}}
 #'
 #' @export
 wtna <- function(data,
@@ -96,24 +139,26 @@ wtna <- function(data,
   method <- match.arg(method)
   type <- match.arg(type)
   mode <- match.arg(mode)
-  # Mirror prepare_onehot()'s window_size guard so an invalid value (non-
+  # Mirror .prepare_onehot()'s window_size guard so an invalid value (non-
   # integer, zero, negative) errors cleanly instead of producing a distinct
   # garbage matrix (2.7) or silently falling to the non-windowed branch (0/-5).
-  stopifnot(length(window_size) == 1L, is.numeric(window_size),
-            !is.na(window_size), window_size == as.integer(window_size))
+  .assert("`window_size` must be a single whole number of at least 1" =
+            length(window_size) == 1L && is.numeric(window_size) &&
+            !is.na(window_size) && window_size == as.integer(window_size))
   window_size <- as.integer(window_size)
-  stopifnot(window_size >= 1L)
+  .assert("`window_size` must be a single whole number of at least 1" =
+            window_size >= 1L)
 
   df <- as.data.frame(data)
   codes <- .resolve_codes(df, codes, exclude = actor)
 
-  stopifnot(length(codes) >= 2L)
+  .assert("At least two one-hot code columns are needed" = length(codes) >= 2L)
 
   if (is.null(actor)) {
     X_raw <- .wtna_code_matrix(df, codes)
     weights <- .wtna_compute_weights(X_raw, method, window_size, mode)
   } else {
-    stopifnot(all(actor %in% names(df)))
+    .assert("`actor` must name columns of `data`" = all(actor %in% names(df)))
     weights <- .wtna_compute_by_actor(df, codes, window_size, mode, actor, method)
   }
 
@@ -130,12 +175,15 @@ wtna <- function(data,
                                     window_size = window_size, mode = mode, actor = actor),
       method = "wtna_both"
     )
+    result$transition <- .stamp_node_fill(result$transition)
+    result$cooccurrence <- .stamp_node_fill(result$cooccurrence)
     class(result) <- "wtna_mixed"
     return(result)
   }
 
-  .wtna_finalize(weights, type, codes, data, method, initial = initial,
-                 window_size = window_size, mode = mode, actor = actor)
+  .stamp_node_fill(
+    .wtna_finalize(weights, type, codes, data, method, initial = initial,
+                   window_size = window_size, mode = mode, actor = actor))
 }
 
 
@@ -147,6 +195,18 @@ wtna <- function(data,
 #' indicator exports from propagating NA through cross-product counts.
 #' @noRd
 .wtna_code_matrix <- function(df, codes) {
+  bad <- codes[!vapply(df[codes], function(x) all(x[!is.na(x)] %in% c(0, 1)),
+                       logical(1))]
+  if (length(bad) > 0L) {
+    stop(errorCondition(
+      sprintf(paste0("one-hot column(s) must hold only 0, 1 or missing: `%s` ",
+                     "(found %s). Recode them first, for example `x > 0` for ",
+                     "counts or `x == \"Yes\"` for labels."),
+              paste(bad, collapse = "`, `"),
+              paste(utils::head(setdiff(unique(as.vector(unlist(df[bad]))),
+                                        c(0, 1, NA)), 3L), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
+  }
   X <- as.matrix(df[, codes, drop = FALSE])
   X[is.na(X)] <- 0L
   storage.mode(X) <- "integer"
@@ -171,33 +231,38 @@ wtna <- function(data,
   }
 
   weights <- matrix(0, k, k)
+  X <- .wtna_window_rows(X, window_size, mode)
+  n <- nrow(X)
+  if (n < 2L) return(weights)
 
-  if (mode == "non-overlapping") {
-    # Match tna's compute_transitions_windowed: pair every position in
-    # window_i with every position in window_{i+1}
-    divides <- n %% window_size == 0L
-    q <- n %/% window_size - 1L * divides
-    for (i in seq_len(q)) {
-      j_idx <- seq((i - 1L) * window_size + 1L, i * window_size)
-      k_idx <- seq(i * window_size + 1L, min(n, (i + 1L) * window_size))
-      # sum_j sum_ki tcrossprod(X[j,], X[ki,]) = tcrossprod(colSums, colSums)
-      s_curr <- colSums(X[j_idx, , drop = FALSE])
-      s_next <- colSums(X[k_idx, , drop = FALSE])
-      weights <- weights + tcrossprod(s_curr, s_next)
-    }
-  } else {
-    # Overlapping: consecutive windows shifted by 1
-    n_windows <- n - window_size + 1L
-    if (n_windows < 2L) return(weights)
-    for (i in seq_len(n_windows - 1L)) {
-      j_idx <- seq(i, i + window_size - 1L)
-      k_idx <- seq(i + 1L, i + window_size)
-      s_curr <- colSums(X[j_idx, , drop = FALSE])
-      s_next <- colSums(X[k_idx, , drop = FALSE])
-      weights <- weights + tcrossprod(s_curr, s_next)
-    }
+  # Match tna's compute_transitions_windowed: pair every position in
+  # window_i with every position in window_{i+1}
+  divides <- n %% window_size == 0L
+  q <- n %/% window_size - 1L * divides
+  # Loop kept: a running sum over windows; one k x k accumulator instead of
+  # a stack of n_windows matrices.
+  for (i in seq_len(q)) {
+    j_idx <- seq((i - 1L) * window_size + 1L, i * window_size)
+    k_idx <- seq(i * window_size + 1L, min(n, (i + 1L) * window_size))
+    # sum_j sum_ki tcrossprod(X[j,], X[ki,]) = tcrossprod(colSums, colSums)
+    s_curr <- colSums(X[j_idx, , drop = FALSE])
+    s_next <- colSums(X[k_idx, , drop = FALSE])
+    weights <- weights + tcrossprod(s_curr, s_next)
   }
   weights
+}
+
+
+#' The rows the windowed counts are taken over
+#'
+#' Overlapping: one row per sliding window, marking the codes active anywhere in
+#' it, as tna::import_onehot(window_type = "sliding") does. Both modes then
+#' count those rows in blocks of window_size, so "overlapping" means the same
+#' here as in tna.
+#' @noRd
+.wtna_window_rows <- function(X, window_size, mode) {
+  if (mode == "non-overlapping") return(X)
+  .onehot_window_presence(X, window_size, mode) * 1
 }
 
 
@@ -215,24 +280,17 @@ wtna <- function(data,
   if (window_size <= 1L) return(crossprod(X))
 
   weights <- matrix(0, k, k)
+  X <- .wtna_window_rows(X, window_size, mode)
+  n <- nrow(X)
 
-  if (mode == "non-overlapping") {
-    # Match tna: pair every position with every other position within
-    # the same window (including self-pairs at same position)
-    n_windows <- ceiling(n / window_size)
-    for (i in seq_len(n_windows)) {
-      idx <- seq((i - 1L) * window_size + 1L, min(n, i * window_size))
-      s <- colSums(X[idx, , drop = FALSE])
-      weights <- weights + tcrossprod(s)
-    }
-  } else {
-    n_windows <- n - window_size + 1L # nocov start
-    if (n_windows < 1L) return(weights)
-    for (i in seq_len(n_windows)) {
-      idx <- seq(i, i + window_size - 1L)
-      s <- colSums(X[idx, , drop = FALSE])
-      weights <- weights + tcrossprod(s) # nocov end
-    }
+  # Match tna: pair every position with every other position within
+  # the same window (including self-pairs at same position)
+  n_windows <- ceiling(n / window_size)
+  # Loop kept: a running sum over windows (see .wtna_transitions()).
+  for (i in seq_len(n_windows)) {
+    idx <- seq((i - 1L) * window_size + 1L, min(n, i * window_size))
+    s <- colSums(X[idx, , drop = FALSE])
+    weights <- weights + tcrossprod(s)
   }
   weights
 }
@@ -262,6 +320,8 @@ wtna <- function(data,
 .wtna_compute_by_actor <- function(df, codes, window_size, mode, actor, method) {
   n_codes <- length(codes)
   init_mat <- matrix(0, n_codes, n_codes)
+  # Raises on a missing identifier; split() below would drop those rows unseen.
+  .observed_group_id(df[actor], context = "actor/session")
   if (length(actor) == 1L) {
     groups <- split(df, df[[actor]])
   } else {
@@ -309,26 +369,37 @@ wtna <- function(data,
 
   if (is.numeric(codes)) {
     # Column indices
-    stopifnot(all(codes >= 1L & codes <= ncol(df)))
+    .assert("`codes` positions must lie between 1 and the number of columns" =
+              all(codes >= 1L & codes <= ncol(df)))
     return(names(df)[codes])
   }
 
   if (is.character(codes) && length(codes) == 1L && grepl(":", codes)) {
     # Name range "start:end"
     parts <- strsplit(codes, ":")[[1]]
-    stopifnot(length(parts) == 2L)
+    .assert("A `codes` range must be written \"first:last\"" =
+              length(parts) == 2L)
     start <- match(parts[1], names(df))
     end <- match(parts[2], names(df))
-    if (is.na(start)) stop("Column '", parts[1], "' not found.")
-    if (is.na(end)) stop("Column '", parts[2], "' not found.")
+    if (is.na(start)) {
+      stop(errorCondition(paste0("Column '", parts[1], "' not found."),
+                          class = "nestimate_bad_input", call = NULL))
+    }
+    if (is.na(end)) {
+      stop(errorCondition(paste0("Column '", parts[2], "' not found."),
+                          class = "nestimate_bad_input", call = NULL))
+    }
     return(names(df)[start:end])
   }
 
   # Character vector of names
-  stopifnot(is.character(codes))
+  .assert("`codes` must be column names, positions or a \"first:last\" range" =
+            is.character(codes))
   missing <- setdiff(codes, names(df))
   if (length(missing) > 0) {
-    stop("Columns not found: ", paste(missing, collapse = ", "))
+    stop(errorCondition(paste0("Columns not found: ",
+                               paste(missing, collapse = ", ")),
+                        class = "nestimate_bad_input", call = NULL))
   }
   codes
 }
@@ -344,7 +415,11 @@ wtna <- function(data,
   }, logical(1L))
 
   codes <- names(df)[is_onehot]
-  if (length(codes) == 0L) stop("No one-hot columns found.") # nocov
+  if (length(codes) == 0L) {
+    stop(errorCondition(
+      "No one-hot columns found.",
+      class = "nestimate_bad_input", call = NULL)) # nocov
+  }
   codes
 }
 
@@ -379,6 +454,8 @@ wtna <- function(data,
   prob_accum <- setNames(numeric(length(codes)), codes)
   n_valid    <- 0L
 
+  # Loop kept: a running mean over actors that skips actors with no
+  # observed first row; the order of addition is part of the result.
   for (id in actor_ids) {
     p <- .first_row_probs(X[grp == id, , drop = FALSE])
     if (is.null(p)) next
@@ -403,7 +480,8 @@ wtna <- function(data,
   }
 
   dimnames(weights) <- list(codes, codes)
-  directed <- method == "transition"
+  # row-normalised co-occurrence is asymmetric: each cell is its own edge
+  directed <- method == "transition" || type == "relative"
 
   # Extract edges
   edges <- .extract_edges_from_matrix(weights, directed = directed)
@@ -465,7 +543,7 @@ wtna <- function(data,
   df <- as.data.frame(data)
   codes <- .resolve_codes(df, codes, exclude = actor)
 
-  stopifnot(length(codes) >= 2L)
+  .assert("At least two one-hot code columns are needed" = length(codes) >= 2L)
   mode <- match.arg(mode, c("non-overlapping", "overlapping"))
   window_size <- as.integer(window_size)
 
@@ -473,7 +551,7 @@ wtna <- function(data,
     X_raw <- .wtna_code_matrix(df, codes)
     weights <- .wtna_compute_weights(X_raw, wtna_method, window_size, mode)
   } else {
-    stopifnot(all(actor %in% names(df)))
+    .assert("`actor` must name columns of `data`" = all(actor %in% names(df)))
     weights <- .wtna_compute_by_actor(df, codes, window_size, mode,
                                        actor, wtna_method)
   }
@@ -485,7 +563,8 @@ wtna <- function(data,
   }
 
   dimnames(weights) <- list(codes, codes)
-  directed <- wtna_method == "transition"
+  # row-normalised co-occurrence is asymmetric: each cell is its own edge
+  directed <- wtna_method == "transition" || type == "relative"
 
   list(
     matrix = weights,
@@ -503,9 +582,9 @@ wtna <- function(data,
 #' @noRd
 .estimator_wtna <- function(data,
                              format = "auto",
-                             action = "Action",
+                             action = NULL,
                              id = NULL,
-                             time = "Time",
+                             time = NULL,
                              cols = NULL,
                              codes = NULL,
                              window_size = 3L,
@@ -514,16 +593,25 @@ wtna <- function(data,
                              ...) {
   df <- as.data.frame(data)
 
+  # Before the format: a one-hot column may be called "Action".
+  if (identical(format, "onehot") || !is.null(codes)) {
+    return(.estimator_wtna_core(
+      data, codes = codes, window_size = window_size,
+      mode = mode, actor = actor, wtna_method = "transition", ...
+    ))
+  }
+
   # Detect format: one-hot vs sequence
   if (format == "auto") {
-    format <- if (action %in% names(df)) "long" else "wide"
+    format <- .format_from_action(action, df)
   }
 
   if (format == "wide") {
     state_cols <- .select_state_cols(df, c(id, actor), cols)
     is_binary <- length(state_cols) >= 2L && all(vapply(
       df[, state_cols, drop = FALSE],
-      function(x) is.numeric(x) && all(x[!is.na(x)] %in% c(0, 1)),
+      function(x) (is.numeric(x) || is.logical(x)) &&
+          all(x[!is.na(x)] %in% c(0, 1)),
       logical(1)
     ))
 
@@ -547,17 +635,17 @@ wtna <- function(data,
 
 
 #' @rdname wtna
-#' @param x For the \code{print()} method: an object of class \code{wtna_mixed}.
-#' @param ... In \code{print.wtna_mixed()}: Additional arguments (ignored).
-#' @return In \code{print.wtna_mixed()}: The input object, invisibly.
+#' @param x For the `print()` method: a `wtna_mixed` object.
+#' @param ... For the `print()` method: ignored.
 #' @export
 print.wtna_mixed <- function(x, ...) {
   cat("Mixed Window TNA (transition + co-occurrence)\n")
   cat("-- Transition (directed) --\n")
   t <- x$transition
   cat(sprintf("  Nodes: %d  |  Edges: %d\n", t$n_nodes, t$n_edges))
-  cat("-- Co-occurrence (undirected) --\n")
   co <- x$cooccurrence
+  cat(if (isTRUE(co$directed)) "-- Co-occurrence (row-normalised, directed) --\n" else
+    "-- Co-occurrence (undirected) --\n")
   cat(sprintf("  Nodes: %d  |  Edges: %d\n", co$n_nodes, co$n_edges))
   invisible(x)
 }

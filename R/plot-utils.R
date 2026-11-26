@@ -12,11 +12,13 @@
 #   codes      - integer matrix, same shape as input, NA preserved
 #   levels     - sort.int(unique(non-NA))
 .encode_states <- function(x) {
-  stopifnot(is.data.frame(x) || is.matrix(x))
+  .assert("`x` must be a data frame or a matrix of sequences" =
+            is.data.frame(x) || is.matrix(x))
   if (is.data.frame(x)) x <- as.matrix(x)
   levels <- sort.int(unique(as.vector(x)), na.last = NA)
   if (length(levels) == 0L) {
-    stop("`x` contains no non-NA values.", call. = FALSE)
+    stop(errorCondition("`x` contains no non-NA values.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   codes <- matrix(match(x, levels),
                   nrow = nrow(x), ncol = ncol(x),
@@ -25,17 +27,50 @@
 }
 
 
-# Number of time (column) points to keep so a few very long sequences
-# don't blow up the carpet width. `trim = NULL` keeps every column.
-# A fraction in (0, 1) keeps columns up to that quantile of per-row
+# `trim` is one number (the time axis) or two (the time axis, then the
+# rows). NA on either axis leaves that axis alone. Returns list(cols, rows),
+# each NULL or one positive number, for .trim_keep() / .trim_rows_blank().
+.trim_axes <- function(trim) {
+  if (is.null(trim)) return(list(cols = NULL, rows = NULL))
+  .assert(
+    "`trim` must be one number (time axis) or two (time axis, rows)" =
+      is.numeric(trim) && length(trim) %in% c(1L, 2L)
+  )
+  axis <- function(v) if (is.na(v)) NULL else v
+  list(cols = axis(trim[1L]),
+       rows = if (length(trim) == 2L) axis(trim[2L]) else NULL)
+}
+
+# The row half of `trim`: every row stays and ends earlier. A count >= 1 keeps
+# each row's first that many observed states, a fraction q in (0, 1) its first
+# ceiling(q * n) of n; the later ones become NA, so the row stops there and
+# what is left does not move. Works on numeric or character matrices.
+.trim_rows_blank <- function(codes, rows) {
+  if (is.null(rows)) return(codes)
+  .assert(
+    "the row half of `trim` must be a single positive number" =
+      is.numeric(rows) && length(rows) == 1L && !is.na(rows) && rows > 0
+  )
+  observed <- !is.na(codes)
+  n    <- rowSums(observed)
+  keep <- if (rows < 1) ceiling(rows * n) else pmin(n, round(rows))
+  # matrix(): apply() over one column returns a vector, not a matrix.
+  position <- t(matrix(apply(observed, 1L, cumsum),
+                       nrow = ncol(codes), ncol = nrow(codes)))
+  codes[observed & position > keep] <- NA
+  codes
+}
+
+# build_mcml(trim =) only: the number of leading columns to keep when the data
+# itself is cut. It takes a prefix so no transition is created across a removed
+# column. A fraction in (0, 1) keeps columns up to that quantile of per-row
 # sequence lengths (last non-NA position); a value >= 1 is an absolute
-# "drop after column t" cut. Works on numeric or character matrices.
-# Returns an integer in [1, ncol]. Callers apply it to one or more
-# matrices that share the same time axis.
+# "drop after column t" cut. Returns an integer in [1, ncol]. Drawings use
+# .trim_keep() instead.
 .trim_cut <- function(codes, trim) {
   n_cols <- ncol(codes)
   if (is.null(trim)) return(n_cols)
-  stopifnot(is.numeric(trim), length(trim) == 1L, !is.na(trim), trim > 0)
+  .assert(is.numeric(trim), length(trim) == 1L, !is.na(trim), trim > 0)
   if (trim < 1) {
     pos <- col(codes)
     pos[is.na(codes)] <- 0L
@@ -48,12 +83,42 @@
   max(1L, min(as.integer(cut), n_cols))
 }
 
-# Truncate a codes matrix on the time (column) axis. Column names (tick
-# labels) are preserved.
+# The busiest columns or periods that together hold `share` of the data, by
+# their own counts, with ties going to the earlier one. A share of the data, not
+# of the columns: a long tail is many columns holding little, so a share of the
+# columns would keep most of it. Returns one logical per count.
+.keep_busiest <- function(counts, share) {
+  busiest_first <- order(-counts, seq_along(counts))
+  held_before <- c(0, cumsum(counts[busiest_first]))[seq_along(counts)]
+  needed <- share * sum(counts) - sqrt(.Machine$double.eps)
+  keep <- logical(length(counts))
+  keep[busiest_first] <- counts[busiest_first] > 0 & held_before < needed
+  keep
+}
+
+# The columns a drawing keeps under the time half of `trim`, as positions. A
+# fraction judges each column on its own activity, wherever it sits; a value
+# >= 1 keeps the first that many. At least one column stays.
+.trim_keep <- function(codes, trim) {
+  n_cols <- ncol(codes)
+  if (is.null(trim)) return(seq_len(n_cols))
+  .assert(is.numeric(trim), length(trim) == 1L, !is.na(trim), trim > 0)
+  if (trim >= 1) return(seq_len(min(n_cols, as.integer(round(trim)))))
+  keep <- which(unname(.keep_busiest(colSums(!is.na(codes)), trim)))
+  if (length(keep) > 0L) keep else seq_len(min(1L, n_cols))
+}
+
+# Crop to the kept columns, which close up. Each keeps its own tick label: its
+# name, or its original position when the columns have no names.
+.trim_columns <- function(codes, keep) {
+  if (length(keep) == ncol(codes)) return(codes)
+  if (is.null(colnames(codes))) colnames(codes) <- seq_len(ncol(codes))
+  codes[, keep, drop = FALSE]
+}
+
+# Truncate a codes matrix on the time (column) axis.
 .trim_codes <- function(codes, trim) {
-  cut <- .trim_cut(codes, trim)
-  if (cut >= ncol(codes)) return(codes)
-  codes[, seq_len(cut), drop = FALSE]
+  .trim_columns(codes, .trim_keep(codes, trim))
 }
 
 
@@ -133,7 +198,7 @@
 # most ~15 labels are drawn.
 .tick_positions <- function(n_cols, tick, colnames_ = NULL) {
   by <- if (!is.null(tick)) {
-    stopifnot(is.numeric(tick), length(tick) == 1L, tick >= 1)
+    .assert(is.numeric(tick), length(tick) == 1L, tick >= 1)
     as.integer(tick)
   } else {
     max(1L, as.integer(ceiling(n_cols / 15)))
@@ -168,26 +233,46 @@
 #             clusters, combined groups), so only the caller knows the full key
 #             space. Callers report the leftovers once with
 #             .report_unused_colors().
+# The colours a figure of an object draws its states with, named by state:
+# the object's resolved palette (set with set_state_colors(), or carried from
+# the network it came from), Okabe-Ito dealt in sorted order for any state it
+# does not name, then the figure's own `state_colors` override (named:
+# partial; unnamed: one per state in `keys` order).
+.figure_palette <- function(x, keys, override = NULL) {
+  keys <- as.character(keys)
+  if (!is.null(override) && !.is_named_colors(override)) {
+    return(stats::setNames(.state_palette(override, length(keys), keys), keys))
+  }
+  known <- .with_override(x, override) %||% override %||% character(0)
+  dealt <- .order_keys(keys)
+  stats::setNames(.fill_state_colors(dealt, known), dealt)[keys]
+}
+
 .state_palette <- function(user_colors, n_states, states = NULL) {
   if (is.null(user_colors)) return(rep_len(.okabe_ito, n_states))
-  stopifnot("`state_colors` must be a character vector of colours" =
+  .assert("`state_colors` must be a character vector of colours" =
               is.character(user_colors))
   # Half-named is ambiguous - the unnamed entries would be dropped without a
   # word - so it is rejected rather than half-honoured.
   nm <- names(user_colors)
   if (!is.null(nm) && any(nzchar(nm)) && !all(nzchar(nm))) {
-    stop("`state_colors` mixes named and unnamed colours. Name every colour ",
-         "(a lookup) or none of them (positional).", call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "`state_colors` mixes named and unnamed colours. Name every colour ",
+        "(a lookup) or none of them (positional)."),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!.is_named_colors(user_colors)) {
-    stopifnot("`state_colors` must supply at least one colour per state" =
+    .assert("`state_colors` must supply at least one colour per state" =
                 length(user_colors) >= n_states)
     return(unname(user_colors[seq_len(n_states)]))
   }
   if (is.null(states)) {
-    stop("Named `state_colors` needs the state names; this plot supplies ",
-         "only a count. Pass an unnamed vector of colours instead.",
-         call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "Named `state_colors` needs the state names; this plot supplies ",
+        "only a count. Pass an unnamed vector of colours instead."),
+      class = "nestimate_bad_input", call = NULL))
   }
   .fill_state_colors(states, user_colors)
 }
@@ -200,13 +285,27 @@
 # distinct: nine states with three pinned leaves six unnamed and six spare
 # colours, so nothing repeats. Returns an unnamed vector parallel to `keys`.
 .fill_state_colors <- function(keys, user_colors) {
+  # keys are names: an integer key would index the palette by position
+  keys  <- as.character(keys)
   named <- keys %in% names(user_colors)
   out   <- character(length(keys))
   out[named]  <- unname(user_colors[keys[named]])
-  spare       <- setdiff(.okabe_ito, unname(user_colors))
+  # only the colours of keys drawn here are reserved: a palette entry for a
+  # state this object lacks must not shift the defaults of the others
+  spare       <- setdiff(.okabe_ito, unique(out[named]))
   if (!length(spare)) spare <- .okabe_ito
   out[!named] <- rep_len(spare, sum(!named))
   out
+}
+
+# The order in which default colours are dealt: alphabetical, or numeric
+# when every key is a number (2 before 10), as a sequence plot of the raw
+# codes orders them.
+.order_keys <- function(keys) {
+  keys <- unique(as.character(keys))
+  numeric_keys <- length(keys) > 0L &&
+    all(grepl("^-?[0-9]+([.][0-9]+)?$", keys))
+  if (numeric_keys) keys[order(as.numeric(keys))] else sort(keys)
 }
 
 
@@ -240,7 +339,8 @@
   if (is.null(user_colors) || !.is_named_colors(user_colors)) {
     return(invisible(NULL))
   }
-  nm     <- names(user_colors)[nzchar(names(user_colors))]
+  nm     <- attr(user_colors, "user_names") %||% names(user_colors)
+  nm     <- nm[nzchar(nm)]
   unused <- setdiff(nm, keys)
   if (length(unused) == 0L) {
     return(invisible(NULL))
@@ -427,4 +527,26 @@
     legend.margin     = if (identical(legend_frame, "border"))
                           ggplot2::margin(4, 6, 4, 6) else ggplot2::margin()
   )
+}
+
+#' Panel title of one group in a grouped sequence or distribution plot
+#'
+#' @param g The group's label.
+#' @return `"Cluster <g>"` for a bare number (the groups of a clustering),
+#'   otherwise the label itself (named groups such as `"early"`).
+#' @noRd
+.group_panel_label <- function(g) {
+  g <- as.character(g)
+  ifelse(grepl("^[0-9]+$", g), sprintf("Cluster %s", g), g)
+}
+
+#' Okabe-Ito colours for n categories, recycled past the nine of the palette
+#' @noRd
+.okabe_values <- function(n) unname(rep_len(.okabe_ito, max(1L, n)))
+
+#' Point shapes for n categories, recycled, so categories never differ by
+#' colour alone
+#' @noRd
+.cluster_shapes <- function(n) {
+  rep_len(c(16L, 17L, 15L, 18L, 8L, 3L, 4L, 0L, 1L), max(1L, n))
 }

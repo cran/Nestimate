@@ -2,7 +2,7 @@
 % Please edit documentation in R/estimate_network.R
 \name{estimate_network}
 \alias{estimate_network}
-\title{Estimate a Network (Deprecated)}
+\title{Estimate a network (deprecated)}
 \usage{
 estimate_network(
   data,
@@ -15,54 +15,34 @@ estimate_network(
 )
 }
 \arguments{
-\item{data}{Data frame (sequences or per-observation frequencies) or a
-square symmetric matrix (correlation or covariance). A fitted
-\code{net_clustering} or \code{net_mmm} object is also accepted: the
-per-cluster networks are (re)built and a \code{netobject_group} is
-returned.}
+\item{data}{The data, as for \code{\link[=build_network]{build_network()}}.}
 
-\item{method}{Character. Defaults to \code{"relative"} for backward
-compatibility.}
+\item{method}{The estimator, as in \code{\link[=build_network]{build_network()}}. Default
+\code{"relative"}, kept for backward compatibility; \code{\link[=build_network]{build_network()}} has no
+default.}
 
-\item{params}{Named list. Method-specific parameters passed to the estimator
-function (e.g. \code{list(gamma = 0.5)} for glasso, or
-\code{list(format = "wide")} for transition methods). This is the key
-composability feature: downstream functions like bootstrap or grid search
-can store and replay the full params list without knowing method internals.
-Transition estimators accept tna-style sequence options such as
-\code{weighted} and \code{concat} (and the low-level \code{begin_state}
-/ \code{end_state}, of which \code{start} / \code{end} are the public
-form -- see those arguments).
-Column-like entries in \code{params} (\code{action}, \code{id},
-\code{id_col}, \code{actor}, \code{time}, \code{session}, \code{order},
-\code{cols}, \code{codes}, and \code{group}) are resolved before format
-detection and must name existing columns. If the same column role is supplied both directly and
-through \code{params}, the names must agree.}
+\item{params}{Settings for the estimator, as a named list, as on the
+method's page (for example \code{\link[=build_glasso]{build_glasso()}}). Default \code{list()}.}
 
-\item{scaling}{Character vector or NULL. Post-estimation scaling to apply
-(in order). Options: \code{"minmax"}, \code{"max"}, \code{"rank"},
-\code{"normalize"}. Can combine: \code{c("rank", "minmax")}.
-Default: \code{NULL} (no scaling).}
+\item{scaling, threshold}{As in \code{\link[=build_network]{build_network()}}.}
 
-\item{threshold}{Numeric. Absolute values below this are set to zero in the
-result matrix. Default: 0 (no thresholding).}
+\item{level}{Multilevel decomposition for the association methods, as in
+\code{\link[=build_cor]{build_cor()}}. Default \code{NULL}.}
 
-\item{level}{Character or NULL. Multilevel decomposition for the undirected
-association methods (\code{cor}, \code{pcor}, \code{glasso}); a directed
-estimator errors. One of \code{NULL}, \code{"between"}, \code{"within"},
-\code{"both"}. Requires an id column, supplied either as \code{actor} or
-as \code{params$id} / \code{params$id_col}. Default: \code{NULL}.}
-
-\item{...}{Additional arguments passed to \code{\link{build_network}}.}
+\item{...}{Further arguments for \code{\link[=build_network]{build_network()}}, such as \code{actor},
+\code{action}, \code{time} or \code{group}.}
 }
 \value{
-A \code{netobject} (see \code{\link{build_network}}).
+A \code{netobject}, exactly as \code{\link[=build_network]{build_network()}} returns it (a
+\code{netobject_group} or \code{netobject_ml} when \code{...} or \code{level} asks for one).
 }
 \description{
-This function is deprecated. Use \code{\link{build_network}} instead.
+\code{estimate_network()} is deprecated: use \code{\link[=build_network]{build_network()}} instead. It
+passes its arguments to \code{\link[=build_network]{build_network()}} unchanged and returns what that
+returns, after a warning of class \code{deprecatedWarning}.
 }
 \examples{
-data <- data.frame(A = c("x","y","z","x"), B = c("y","x","z","y"))
+data <- data.frame(T1 = c("x","y","z","x"), T2 = c("y","x","z","y"))
 net <- estimate_network(data, method = "relative")
 
 }

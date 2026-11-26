@@ -209,21 +209,32 @@ test_that("pcor warns on near-singular matrix", {
   )
 })
 
-test_that("pcor output unchanged for well-conditioned data", {
-  # Verify the rcond check doesn't alter numerical output
-  set.seed(456)
+test_that("a near-singular pcor warns once, not again from psychnets", {
+  set.seed(123)
+  mat <- matrix(rnorm(30 * 5), 30, 5)
+  mat[, 5] <- mat[, 1] + rnorm(30, sd = 1e-7)
+  colnames(mat) <- paste0("V", seq_len(5))
+  raised <- character(0)
+  withCallingHandlers(
+    build_network(cor(mat), method = "pcor", params = list(n = 30)),
+    warning = function(w) {
+      raised <<- c(raised, class(w)[1L])
+      invokeRestart("muffleWarning")
+    })
+  expect_identical(raised, "nestimate_near_singular")
+})
+
+test_that("pcor output is a symmetric matrix with a zero diagonal on well-conditioned data", {
+  # The comparison of these weights with the partial correlations from solve(cor()) moved to
+  # tests/equivalence/test-build_network.R.
   df <- data.frame(
-    V1 = rnorm(100), V2 = rnorm(100), V3 = rnorm(100), V4 = rnorm(100)
+    V1 = c(1, 3, 2, 5, 4, 6, 8, 7), V2 = c(2, 1, 4, 3, 6, 5, 7, 9),
+    V3 = c(5, 3, 4, 1, 2, 0, 1, 2), V4 = c(1, 2, 2, 3, 5, 4, 3, 6)
   )
   net <- build_network(df, method = "pcor")
-  # Manual reference: solve(cor) -> precision -> pcor
-  S <- cor(as.matrix(df))
-  Wi <- solve(S)
-  D <- diag(1 / sqrt(diag(Wi)))
-  pcor_ref <- -D %*% Wi %*% D
-  diag(pcor_ref) <- 0
-  dimnames(pcor_ref) <- dimnames(S)
-  expect_equal(unname(net$weights), unname(pcor_ref), tolerance = 1e-14)
+  expect_equal(dim(net$weights), c(4L, 4L))
+  expect_equal(net$weights, t(net$weights))
+  expect_true(all(diag(net$weights) == 0))
 })
 
 
@@ -346,7 +357,8 @@ test_that("print.netobject produces expected output for glasso", {
 
   out <- capture.output(print(net))
   expect_true(any(grepl("Partial Correlation Network \\(EBICglasso\\)", out)))
-  expect_true(any(grepl("Weight matrix:", out)))
+  expect_true(any(grepl("Strongest edges \\(|No edges: every weight is zero",
+                        out)))
   expect_true(any(grepl("Sample size: 80", out)))
   expect_true(any(grepl("Gamma:", out)))
   expect_true(any(grepl("Lambda:", out)))
@@ -1941,9 +1953,11 @@ test_that("auto-convert: mixed char+numeric columns for glasso", {
     score = rnorm(50),
     stringsAsFactors = FALSE
   )
-  # Has character columns → should trigger auto-convert
+  # Two sequence columns and one numeric covariate: the sequences are
+  # converted to state frequencies, the covariate is not a state.
   net <- build_network(df, method = "glasso")
   expect_s3_class(net, "netobject")
+  expect_identical(rownames(net$weights), c("A", "B", "C"))
 })
 
 # ---- 20. Group parameter with auto-conversion ----
@@ -2074,12 +2088,15 @@ test_that("predictability = FALSE is honoured in level = 'both'", {
   )
 }
 
-test_that("auto-detection misclassifies label-overlapping metadata (baseline)", {
+test_that("auto-detection keeps label-overlapping metadata out of the states", {
   df  <- .mk_label_overlap_df()
   net <- build_network(df, method = "relative")
-  # Without override, 'condition' looks like a state column — auto-detection
-  # puts it into $data (baseline bug this override exists to fix).
-  expect_true("condition" %in% names(net$data))
+  # 'condition' shares its values with the states, but the positions are
+  # named as a run (V1..V3), so the other character column is metadata.
+  # (Before 2026-10-28 it went into $data: the baseline bug that the
+  # state_cols / metadata_cols overrides below were added to fix.)
+  expect_false("condition" %in% names(net$data))
+  expect_true("condition" %in% names(net$metadata))
 })
 
 test_that("state_cols override forces correct classification", {
@@ -2198,4 +2215,29 @@ test_that("no override = no behavior change (regression safety)", {
                             state_cols = NULL, metadata_cols = NULL)
   expect_equal(net_null$weights, net_auto$weights)
   expect_equal(names(net_null$data), names(net_auto$data))
+})
+
+# Row-wise scaling gives an undirected network a value per cell; the
+# network is then directed and keeps both triangles in its edges.
+test_that("scaling = 'normalize' on an undirected network makes it directed", {
+  sequences <- as.data.frame(trajectories, stringsAsFactors = FALSE)
+  scaled <- build_cna(sequences, scaling = "normalize")
+  expect_true(scaled$directed)
+  expect_equal(scaled$n_edges, sum(scaled$weights != 0))
+  expect_false(build_cna(sequences)$directed)
+  expect_false(build_cna(sequences, scaling = "minmax")$directed)
+})
+
+test_that("print() of a network lists its strongest edges, n of them", {
+  seqs <- data.frame(V1 = c("A", "B", "A", "C", "B", "A"),
+                     V2 = c("B", "C", "B", "A", "C", "B"),
+                     V3 = c("C", "A", "C", "B", "A", "C"))
+  net <- build_network(seqs, method = "relative")
+  out <- capture.output(print(net, n = 2L))
+  n_edges <- nrow(extract_edges(net, include_self = TRUE))
+  expect_true(any(grepl(sprintf("Strongest edges \\(2 of %d\\)", n_edges),
+                        out)))
+  expect_false(any(grepl("Weight matrix", out)))
+  expect_true(any(grepl("extract_transition_matrix()", out, fixed = TRUE)))
+  expect_error(print(net, n = 0), class = "nestimate_bad_input")
 })

@@ -34,7 +34,8 @@ print(net_atna)
 
 ## ----onehot-------------------------------------------------------------------
 data(learning_activities)
-net <- build_network(learning_activities, method = "cna", actor = "student")
+net <- build_network(learning_activities, method = "cna", actor = "student",
+                     format = "onehot")
 print(net)
 
 ## ----wtna-freq----------------------------------------------------------------
@@ -67,8 +68,7 @@ Clusters <- build_network(Cls, method = "tna")
 Clusters
 
 ## ----perm-clusters------------------------------------------------------------
-perm <- permutation(Clusters$`Cluster 1`, Clusters$`Cluster 2`,
-                         iter = 100)
+perm <- permutation(Clusters, iter = 100)
 perm
 
 ## ----posthoc-data-------------------------------------------------------------
@@ -81,7 +81,7 @@ net_GR <- build_network(group_regulation_long, method = "tna",
 # Default estimator = "auto" inspects the cluster x covariate cross-tab
 # and picks firth (brglm2, bias-reduced) only when rare cells signal
 # separation risk; otherwise it uses the much faster nnet::multinom.
-# With Achiever balanced 50/50, multinom is selected (~0.5 s vs ~85 s).
+# With Achiever balanced 50/50, multinom is selected.
 Post <- build_clusters(net_GR, k = 2, covariates = c("Achiever"))
 summary(Post)
 

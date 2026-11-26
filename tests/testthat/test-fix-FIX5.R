@@ -61,7 +61,8 @@ test_that("A03-F01: build_hypa has its own complete, correct roxygen", {
 
   block <- paste(rox, collapse = "\n")
   expect_match(block, "@export", fixed = TRUE)
-  expect_match(block, "Detect Path Anomalies via HYPA", fixed = TRUE)
+  expect_match(block, "Detect over- and under-represented paths with HYPA",
+               fixed = TRUE)
 
   # @param must document build_hypa's real formals, not data/k of the helper.
   real_formals <- setdiff(names(formals(build_hypa)), "...")
@@ -194,8 +195,9 @@ test_that("A03-F04: build_hon $nodes is a data.frame and @return says so", {
                    collapse = "\n")
   expect_false(grepl("Character vector of HON node names", hon_src,
                       fixed = TRUE))
+  # Wording from the 2026-11-08 help-page rewrite; also pins the columns.
   expect_match(hon_src,
-               "\\\\item\\{nodes\\}\\{data\\.frame with columns")
+               "\\\\item\\{nodes\\}\\{A data frame with columns `id`, `label` and `name`")
 })
 
 # --- A03-F05: non-integer order/max_order/k is a clean error ----------------

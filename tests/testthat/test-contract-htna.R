@@ -15,7 +15,11 @@ test_that("functions htna calls via Nestimate:: are exported", {
     "state_distribution", "state_frequencies", "plot_state_frequencies",
     "mosaic_plot", "frequencies", "centrality_stability",
     "casedrop_reliability", "network_reliability", "permutation",
-    "markov_order_test", "association_rules"
+    "markov_order_test", "association_rules",
+    # added from htna 0.3.1 (CRAN): every Nestimate:: call in its R/
+    "as_htna", "bayes_compare", "build_clusters", "build_mcml", "certainty",
+    "cluster_mmm", "compare_model", "net_prune", "net_deprune",
+    "net_reprune", "net_pruning_details"
   )
   exported <- getNamespaceExports(asNamespace("Nestimate"))
   expect_true(all(needed %in% exported),
@@ -346,4 +350,21 @@ test_that("restoring a group keeps the clustering attributes intact", {
   expect_false(is.null(attr(nets, "clustering")))
   expect_identical(attr(nets, "group_col"), "cluster")
   expect_identical(attr(nets, "actor_levels"), src$actor_levels)
+})
+
+test_that("sequence_compare() keeps the shape htna (CRAN 0.3.7) reads", {
+  # htna's tests read names(res), res$patterns$pattern, res$groups and the
+  # per-group freq_ columns of summary(res). Changing any of them breaks htna
+  # on CRAN.
+  seqs <- data.frame(T1 = c("A", "B", "A", "B"), T2 = c("B", "A", "B", "A"),
+                     T3 = c("A", "B", "B", "A"))
+  res <- sequence_compare(seqs, group = c("x", "x", "y", "y"), sub = 2L,
+                          min_freq = 1L, test = "none")
+  expect_s3_class(res, "net_sequence_comparison")
+  expect_true(all(c("patterns", "groups", "n_patterns", "params") %in%
+                    names(res)))
+  expect_s3_class(res$patterns, "data.frame")
+  expect_true("pattern" %in% names(res$patterns))
+  expect_setequal(res$groups, c("x", "y"))
+  expect_true(all(c("freq_x", "freq_y") %in% names(summary(res))))
 })

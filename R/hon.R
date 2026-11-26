@@ -4,6 +4,28 @@
 # collision with any state label)
 .HON_SEP <- "\x01"
 
+# match.arg() whose failure is a classed condition naming the argument, where
+# base R says only "'arg' should be one of ...". `choices` defaults to the
+# calling function's own default for `name`, as match.arg() reads it.
+.ho_match_arg <- function(arg, name,
+                          choices = eval(formals(sys.function(sys.parent()))[[name]])) {
+  tryCatch(
+    match.arg(arg, choices),
+    error = function(e) {
+      stop(errorCondition(
+        sub("'arg'", paste0("'", name, "'"), conditionMessage(e), fixed = TRUE),
+        class = "nestimate_bad_input", call = NULL))
+    }
+  )
+}
+
+# The rule-extraction and network-wiring code below follows the published
+# HON / HON+ algorithms (Xu et al. 2016) step by step. Its `for` loops are
+# deliberate: each pass reads and updates shared environments (counts,
+# distributions, rules, the growing graph), so later iterations depend on
+# what earlier ones wrote, and several loops extend their own work list.
+# An apply-family rewrite would hide that order without removing it.
+
 # ---------------------------------------------------------------------------
 # Encoding / decoding helpers
 # ---------------------------------------------------------------------------
@@ -38,6 +60,19 @@
 # Input parsing
 # ---------------------------------------------------------------------------
 
+#' Rows of a sequence data frame as character vectors
+#'
+#' Converts column by column, so factor columns keep their labels; a row
+#' taken with `unlist(data[i, ])` turns a factor into its integer codes when
+#' the columns mix factor and character.
+#' @noRd
+.sequence_rows <- function(data) {
+  m <- matrix(vapply(data, as.character, character(nrow(data))),
+              nrow = nrow(data))
+  unname(split(m, row(m)))
+}
+
+
 #' Parse and validate input for build_hon
 #'
 #' Converts data.frame or list input into a canonical list of character
@@ -53,10 +88,9 @@
     data <- as.data.frame(data, stringsAsFactors = FALSE)
   }
   if (is.data.frame(data)) {
-    stopifnot("data.frame must have at least one column" = ncol(data) >= 1L)
-    stopifnot("data.frame must have at least one row" = nrow(data) >= 1L)
-    trajectories <- lapply(seq_len(nrow(data)), function(i) {
-      row_vals <- as.character(unlist(data[i, ], use.names = FALSE))
+    .assert("data.frame must have at least one column" = ncol(data) >= 1L)
+    .assert("data.frame must have at least one row" = nrow(data) >= 1L)
+    trajectories <- lapply(.sequence_rows(data), function(row_vals) {
       # Strip trailing NAs
       non_na <- which(!is.na(row_vals))
       if (length(non_na) == 0L) return(character(0L))
@@ -67,8 +101,21 @@
   } else if (is.list(data)) {
     trajectories <- lapply(data, function(x) as.character(x))
   } else {
-    stop("'data' must be a data.frame or list of character vectors") # nocov
+    stop(errorCondition(
+      "'data' must be a data.frame or list of character vectors",
+      class = "nestimate_bad_input", call = NULL)) # nocov
   }
+
+  # A missing value inside a sequence ends a run of observed states: the
+  # states on either side are not adjacent, so each run is its own
+  # trajectory (as hypergraphs' HON and Nestimate's HYPA already do).
+  # Without this, NA crashed build_hon() and became a state in build_mogen().
+  trajectories <- unlist(lapply(trajectories, function(traj) {
+    if (!anyNA(traj)) return(list(traj))
+    observed <- !is.na(traj)
+    run_id <- cumsum(!observed)
+    unname(split(traj[observed], run_id[observed]))
+  }), recursive = FALSE)
 
   if (collapse_repeats) {
     trajectories <- lapply(trajectories, function(traj) {
@@ -81,6 +128,33 @@
   # Filter trajectories with < 2 states (no transitions possible)
   trajectories <- trajectories[vapply(trajectories, length, integer(1L)) >= 2L]
   trajectories
+}
+
+#' Refuse states whose label contains a node-name separator
+#'
+#' A higher-order node is named by its states joined with `" -> "`, and keyed
+#' internally by them joined with `.HON_SEP`. A state containing either would
+#' share its name with a higher-order node (the state `"A -> B"` and B
+#' reached from A), merging two rows of the transition matrix, and every
+#' reader that splits node names on the arrow would misread it. The arrow is
+#' the package's public node notation, so such labels are refused rather
+#' than re-keyed.
+#' @param trajectories List of character vectors.
+#' @param fn Name of the calling function, for the message.
+#' @noRd
+.hon_refuse_separator_states <- function(trajectories, fn) {
+  states <- unique(unlist(trajectories, use.names = FALSE))
+  bad <- states[grepl(" -> ", states, fixed = TRUE) |
+                  grepl(.HON_SEP, states, fixed = TRUE)]
+  if (length(bad)) {
+    stop(errorCondition(
+      sprintf(paste0("%s: state labels must not contain \" -> \", which ",
+                     "joins the states of a higher-order node; rename %s."),
+              fn, paste0("\"", bad[seq_len(min(3L, length(bad)))], "\"",
+                         collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  invisible(NULL)
 }
 
 # ---------------------------------------------------------------------------
@@ -228,7 +302,10 @@
   for (source_key in ls(distr)) {
     source <- .hon_decode(source_key)
     src_len <- length(source)
-    if (src_len > 1L) {
+    # A source whose transitions were all removed by min_freq has no
+    # distribution, so pyHON never lists it as an extension candidate
+    # (its Distribution defaultdict only receives surviving entries).
+    if (src_len > 1L && length(distr[[source_key]]) > 0L) {
       new_order <- src_len
       order_key <- as.character(new_order)
       # For each suffix (starting positions 2, 3, ..., src_len)
@@ -378,12 +455,15 @@
   source <- .hon_decode(source_key)
   order <- length(source)
 
-  # Ensure the suffix order is already extended before going deeper
+  # Extend the suffix first when the suffix or the source itself has not been
+  # observed yet: Saebi et al. (2020) Algorithm 1, "not Source[1:] in C or
+  # C[Source] = empty" (the authors' code: len(Count[Source]) == 0). The source
+  # gets its starting points from the suffix's extension.
   if (order > 1L) {
     suffix_key <- .hon_encode(source[-1L])
-    if (is.null(count[[suffix_key]]) || length(count[[suffix_key]]) == 0L) {
-      .honp_extend_observation(suffix_key, source_to_ext, count, distr, # nocov start
-                               starting_points, trajectories, min_freq) # nocov end
+    if (is.null(count[[suffix_key]]) || length(count[[source_key]]) == 0L) {
+      .honp_extend_observation(suffix_key, source_to_ext, count, distr,
+                               starting_points, trajectories, min_freq)
     }
   }
 
@@ -707,9 +787,10 @@
   cache <- .hon_build_source_cache(distr)
   rules <- new.env(hash = TRUE, parent = emptyenv())
 
-  # Start from each first-order source
+  # Start from each first-order source that kept a distribution (pyHON
+  # iterates its Distribution, which holds no fully filtered source)
   for (source_key in ls(distr)) {
-    if (.hon_key_len(source_key) == 1L) {
+    if (.hon_key_len(source_key) == 1L && length(distr[[source_key]]) > 0L) {
       .hon_add_to_rules(source_key, distr, rules)
       .hon_extend_rule(source_key, source_key, 1L, max_order,
                        distr, count, cache, rules)
@@ -1020,91 +1101,144 @@
 # Main entry point
 # ---------------------------------------------------------------------------
 
-#' Build a Higher-Order Network (HON)
+#' Build a higher-order network from sequences
 #'
 #' @description
-#' Constructs a Higher-Order Network from sequential data, faithfully
-#' implementing the BuildHON algorithm (Xu, Wickramarathne & Chawla, 2016).
+#' `build_hon()` builds a higher-order network from sequences with the
+#' BuildHON algorithm (Xu, Wickramarathne & Chawla, 2016) or its faster
+#' variant BuildHON+ (Saebi et al., 2020), and returns a `net_hon`. A node
+#' is a state together with as much of its preceding history as changes
+#' where the sequence goes next: `"B"` is a first-order node, and `"A -> B"`
+#' is state B reached from A, kept as a node of its own when the
+#' distribution of the next state after A then B differs enough from the one
+#' after B alone (see *Details*), or when it begins a longer history that is
+#' kept, such as `"A -> B -> C"`. It reads sequences in a wide data frame
+#' or character matrix, a list of state vectors, or a `netobject`,
+#' `cograph_network` or `tna` built from sequences.
 #'
-#' The algorithm detects when a first-order Markov model is insufficient
-#' to capture sequential dependencies and automatically creates higher-order
-#' nodes. Uses KL-divergence to determine whether extending a node's history
-#' provides significantly different transition distributions.
+#' An edge weight is the probability of moving from the source node to the
+#' target node. A higher-order node marks a dependence on earlier states that
+#' a first-order network, with one node per state, averages away. Whether a
+#' history is extended is decided by a rule, not a test: the Kullback-Leibler
+#' divergence between the longer and the shorter history's next-state
+#' distributions must exceed a threshold that grows with the order and
+#' shrinks with how often the longer history was observed, so the same
+#' divergence passes more easily for a history observed more often, and
+#' nodes resting on a few observations are noisy (raise `min_freq` to set
+#' them aside). To test whether the sequences
+#' need memory beyond the first order, use [markov_order_test()];
+#' [build_mogen()] selects an order by likelihood, and [pathways()] lists the
+#' higher-order paths found here.
 #'
-#' @param data One of:
-#'   \itemize{
-#'     \item \code{data.frame}: rows are trajectories, columns are time steps.
-#'       Trailing \code{NA}s are stripped. All non-NA values are coerced to
-#'       character.
-#'     \item \code{list}: each element is a character (or coercible) vector
-#'       representing one trajectory.
-#'     \item \code{tna}: a tna object with sequence data. Numeric state
-#'       IDs are automatically converted to label names.
-#'     \item \code{netobject}: a netobject with sequence data.
-#'   }
-#' @param max_order Integer. Maximum order of the HON. Default 5.
-#'   The algorithm may produce lower-order nodes if the data do not
-#'   justify higher orders.
-#' @param min_freq Integer. Minimum frequency for a transition to be
-#'   considered. Transitions observed fewer than \code{min_freq} times are
-#'   treated as zero. Default 1.
-#' @param collapse_repeats Logical. If \code{TRUE}, adjacent duplicate states
-#'   within each trajectory are collapsed before analysis. Default \code{FALSE}.
-#' @param method Character. Algorithm to use: \code{"hon+"} (default,
-#'   parameter-free BuildHON+ with lazy observation building and MaxDivergence
-#'   pruning) or \code{"hon"} (original BuildHON with eager observation
-#'   building).
+#' @param data The sequences. A data frame or character matrix has one row
+#'   per sequence and one column per position; a data frame of several
+#'   columns must hold only position columns named as a numbered run (`T1`,
+#'   `T2`, ...), or be a sequence table returned by a Nestimate verb such
+#'   as [extract_sequences()], and any other frame raises an error of class
+#'   `nestimate_bad_input` (declare its positions with
+#'   `build_network(state_cols = )` and pass the network). A plain list
+#'   holds one vector of states per sequence. A `netobject`, a bare
+#'   `cograph_network` or a `tna` built from sequences contributes its
+#'   stored sequences, with a
+#'   `tna`'s numeric state codes converted to their labels. Values are read
+#'   as character. A missing value ends a run of observed states, so a
+#'   sequence with an internal gap becomes two sequences, and sequences with
+#'   fewer than two states are dropped; when none is left, an error is
+#'   raised. A one-hot or association network, a `netobject_group`, a
+#'   classed list, and a matrix or data frame of only 0 and 1 raise an
+#'   error of class
+#'   `nestimate_bad_input`. A state whose label contains `" -> "`, the
+#'   separator of the node names, also raises `nestimate_bad_input`: the
+#'   state `"A -> B"` and the node of B reached from A would be one node.
+#' @param max_order The highest order a node may reach, that is, how many
+#'   states of history it carries. Default `5`. Lower orders result where
+#'   the data do not support a longer history; `print()` reports the highest
+#'   order reached beside the one requested. Must be at least 1; a
+#'   fractional value is truncated to a whole number.
+#' @param min_freq The minimum count for a transition to be used.
+#'   Transitions observed fewer than `min_freq` times are treated as zero,
+#'   also in the totals that set the divergence threshold. Default `1`.
+#'   Must be at least 1; a fractional value is truncated to a whole number.
+#' @param collapse_repeats Whether to collapse each run of a repeated state
+#'   into one state before counting (after splitting at missing values).
+#'   Default `FALSE`.
+#' @param method The algorithm. `"hon+"` (default) is BuildHON+, which
+#'   counts a longer history only when it is needed and skips an extension
+#'   when even the largest divergence the history could reach would not pass
+#'   the threshold. `"hon"` is the original BuildHON, which first counts
+#'   the transitions from every history of up to `max_order` states. Both
+#'   stop at `max_order`.
 #'
-#' @return An S3 object of class
-#'   \code{c("net_hon", "cograph_network")} containing:
+#' @return A `net_hon` (class `c("net_hon", "cograph_network")`). Print it
+#'   for the number of nodes, edges and sequences and the orders reached;
+#'   `summary()` prints the same with the first-order states and the number
+#'   of nodes of each order, and returns the network's edge table (integer
+#'   `from`/`to` node indices and `weight`). [extract_edges()] gives the
+#'   weight of each ordered pair of nodes by node name (pairs with zero
+#'   weight are included at its default `threshold = 0`, and self-loops only
+#'   with `include_self = TRUE`), [pathways()] the higher-order paths,
+#'   [build_honem()] an embedding of the nodes and
+#'   `build_simplicial(type = "pathway")` a simplicial complex; it draws with
+#'   `cograph::splot()`. The `print()` method returns its input invisibly.
+#'   The fields:
 #' \describe{
-#'   \item{weights, matrix}{The same weighted adjacency matrix (rows = from,
-#'     cols = to) under both names; \code{weights} is the
-#'     \code{cograph_network} slot, \code{matrix} the higher-order name kept
-#'     for back-compatibility. Rows and columns use readable arrow notation
-#'     (e.g., \code{"A -> B"}).}
-#'   \item{ho_edges}{The higher-order edge table: one row per HON edge, with
-#'     columns \code{path} (full state sequence, e.g., "A -> B -> C"),
-#'     \code{from} (context/conditioning states), \code{to} (predicted next
-#'     state), \code{count} (raw frequency), \code{probability} (transition
-#'     probability), \code{from_order}, \code{to_order}.}
-#'   \item{edges}{The \code{cograph_network} edge table: one row per non-zero
-#'     cell of \code{weights}, with \emph{integer} \code{from}/\code{to} node
-#'     indices into \code{nodes} and a numeric \code{weight}. This is
-#'     \strong{not} the arrow-notation table - use \code{ho_edges} for that.}
-#'   \item{nodes}{data.frame with columns \code{id}, \code{label},
-#'     \code{name} (one row per HON node; \code{label}/\code{name} are the
-#'     arrow-notation node names). Stored as a data.frame for
-#'     \code{cograph_network} compatibility.}
-#'   \item{n_nodes}{Number of HON nodes.}
-#'   \item{n_edges}{Number of rows in \code{ho_edges}.}
-#'   \item{first_order_states}{Character vector of unique original states.}
-#'   \item{max_order_requested}{The \code{max_order} parameter used.}
-#'   \item{max_order_observed}{Highest order actually present.}
-#'   \item{min_freq}{The \code{min_freq} parameter used.}
-#'   \item{n_trajectories}{Number of trajectories after parsing.}
-#'   \item{directed}{Logical. Always \code{TRUE}.}
-#'   \item{meta}{\code{cograph_network} metadata list
-#'     (\code{source}, \code{layout}, \code{tna$method = "hon"}).}
-#'   \item{node_groups}{Always \code{NULL}.}
+#'   \item{weights, matrix}{The weighted adjacency matrix (rows are sources,
+#'     columns targets) under two names: `weights` is the
+#'     `cograph_network` field, `matrix` the higher-order name kept for
+#'     compatibility. Rows and columns carry the node names in arrow
+#'     notation (e.g. `"A -> B"`).}
+#'   \item{ho_edges}{The higher-order edge table, one row per edge:
+#'     `path` (the full state sequence, e.g. `"A -> B -> C"`), `from` (the
+#'     source node, its history), `to` (the next state), `count` (how often
+#'     the transition was observed), `probability` (the transition
+#'     probability), and `from_order` and `to_order` (the orders of the
+#'     source and target nodes).}
+#'   \item{edges}{The `cograph_network` edge table: one row per non-zero
+#'     cell of `weights`, with integer `from`/`to` indices into `nodes` and
+#'     a numeric `weight`. It is not the arrow-notation table, which is
+#'     `ho_edges`.}
+#'   \item{nodes}{A data frame with columns `id`, `label` and `name`, one
+#'     row per node; `label` and `name` hold the node names in arrow
+#'     notation.}
+#'   \item{n_nodes}{The number of nodes.}
+#'   \item{n_edges}{The number of rows of `ho_edges`.}
+#'   \item{first_order_states}{The distinct states of the sequences
+#'     analysed (after splitting at missing values, collapsing repeats and
+#'     dropping short sequences), sorted.}
+#'   \item{max_order_requested}{The `max_order` used.}
+#'   \item{max_order_observed}{The highest order reached.}
+#'   \item{min_freq}{The `min_freq` used.}
+#'   \item{n_trajectories}{The number of sequences analysed, after
+#'     splitting at missing values and dropping short ones.}
+#'   \item{directed}{Always `TRUE`.}
+#'   \item{meta}{The `cograph_network` metadata list (`source`, `layout`,
+#'     and `tna$method = "hon"`).}
+#'   \item{node_groups}{Always `NULL`.}
 #' }
 #'
 #' @details
-#' \strong{Node naming convention}: Higher-order nodes use readable arrow
-#' notation. A first-order node is simply \code{"A"}. A second-order node
-#' representing the context "came from A, now at B" is \code{"A -> B"}.
-#' Third-order: \code{"A -> B -> C"}, etc.
+#' \strong{Node names}: a first-order node is the state itself, `"A"`. A
+#' second-order node for "came from A, now at B" is `"A -> B"`; a
+#' third-order one is `"A -> B -> C"`, and so on.
 #'
-#' \strong{Algorithm overview}:
+#' \strong{Algorithm}:
 #' \enumerate{
-#'   \item Count all subsequence transitions up to \code{max_order + 1}.
-#'   \item Build probability distributions, filtering by \code{min_freq}.
-#'   \item For each first-order source, recursively test whether extending
-#'     the history (adding more context) produces a significantly different
-#'     distribution (via KL-divergence vs. an adaptive threshold).
-#'   \item Build the network from the accepted rules, rewiring edges so
-#'     higher-order nodes are properly connected.
+#'   \item Count the transitions from every history of up to `max_order`
+#'     states (subsequences of up to `max_order + 1` states); BuildHON+
+#'     counts the longer histories only when they are needed.
+#'   \item Turn the counts into next-state distributions, setting counts
+#'     below `min_freq` to zero.
+#'   \item For each first-order source, extend the history one state at a
+#'     time and keep the longer history when the Kullback-Leibler divergence
+#'     (base 2) of its distribution from the currently kept one exceeds
+#'     `order / log2(1 + n)`, where `order` is the new order and `n` the
+#'     number of transitions counted from the longer history (after setting
+#'     counts below `min_freq` to zero).
+#'   \item Build the network from the kept histories, rewiring edges so the
+#'     higher-order nodes are connected to each other.
 #' }
+#' The implementation follows the reference Python code of the two papers
+#' (pyHON and pyHON+).
 #'
 #' @references
 #' Xu, J., Wickramarathne, T. L., & Chawla, N. V. (2016). Representing
@@ -1140,10 +1274,16 @@
 build_hon <- function(data, max_order = 5L, min_freq = 1L,
                       collapse_repeats = FALSE, method = "hon+") {
   # --- Coerce tna/netobject to labeled data.frame ---
+  .refuse_onehot_network(data, "build_hon()")
+  .refuse_binary_matrix(data, "build_hon()")
+  if (is.data.frame(data)) {
+    .refuse_undeclared_roles(data, "build_hon()", via_network = TRUE,
+                             whole_frame = TRUE)
+  }
   data <- .coerce_sequence_input(data)
 
   # --- Input validation ---
-  stopifnot(
+  .assert(
     "'data' must be a data.frame or list" =
       is.data.frame(data) || is.list(data),
     "'data' must have at least one trajectory/row" =
@@ -1153,7 +1293,7 @@ build_hon <- function(data, max_order = 5L, min_freq = 1L,
     "'min_freq' must be >= 1" = is.numeric(min_freq) && min_freq >= 1L
   )
 
-  method <- match.arg(method, c("hon+", "hon"))
+  method <- .ho_match_arg(method, "method", c("hon+", "hon"))
   max_order <- as.integer(max_order)
   min_freq <- as.integer(min_freq)
 
@@ -1161,8 +1301,11 @@ build_hon <- function(data, max_order = 5L, min_freq = 1L,
   trajectories <- .hon_parse_input(data, collapse_repeats = collapse_repeats)
 
   if (length(trajectories) == 0L) {
-    stop("No valid trajectories (each must have at least 2 states)")
+    stop(errorCondition(
+      "No valid trajectories (each must have at least 2 states)",
+      class = "nestimate_bad_input", call = NULL))
   }
+  .hon_refuse_separator_states(trajectories, "build_hon()")
 
   # --- Extract rules ---
   extraction <- if (method == "hon+") {
@@ -1186,11 +1329,9 @@ build_hon <- function(data, max_order = 5L, min_freq = 1L,
 # ---------------------------------------------------------------------------
 
 #' @rdname build_hon
-#' @param x For the \code{print()} method: an object of class \code{net_hon}.
-#' @param ... In \code{print.net_hon()} and \code{summary.net_hon()}: Additional arguments (ignored).
-#' @param object For the \code{summary()} method: an object of class \code{net_hon}.
-#' @return In \code{print.net_hon()}: The input object, invisibly.
-#' @return In \code{summary.net_hon()}: The \code{cograph_network} edge data.frame \code{object$edges}: one row per non-zero cell of the adjacency matrix, with integer \code{from}/\code{to} node indices and a numeric \code{weight}. Returned visibly; the summary text (counts, first-order states, order distribution) is printed as a side effect. The arrow-notation table with \code{path}/\code{count}/\code{probability} is \code{object$ho_edges}.
+#' @param x For the `print()` method: a `net_hon`.
+#' @param ... Ignored by the `print()` and `summary()` methods.
+#' @param object For the `summary()` method: a `net_hon`.
 #' @export
 print.net_hon <- function(x, ...) {
   cat("Higher-Order Network (HON)\n")
@@ -1222,9 +1363,8 @@ summary.net_hon <- function(object, ...) {
     }, integer(1L))
     order_tab <- table(node_orders)
     cat("  Node order distribution:\n")
-    for (ord in names(order_tab)) {
-      cat(sprintf("    Order %s: %d nodes\n", ord, order_tab[ord]))
-    }
+    cat(sprintf("    Order %s: %d nodes\n", names(order_tab),
+                as.integer(order_tab)), sep = "")
   }
 
   object$edges

@@ -156,6 +156,14 @@ test_that("unsupported or missing block inputs raise classed errors", {
   n1 <- build_network(d, method = "cor")
   expect_error(permutation_diagnostics(n1, n1, actor = "id", iter = 10L),
                class = "nestimate_actor_unsupported")
-  expect_error(permutation_diagnostics(net, actor = c("a", "b")),
-               "single column name")
+  expect_error(permutation_diagnostics(net, actor = c("a", "a")),
+               "distinct column names")
+})
+
+test_that("permutation_diagnostics refuses an mcml with a classed error", {
+  seqs <- data.frame(T1 = c("A", "B", "A", "C"), T2 = c("B", "C", "C", "D"),
+                     T3 = c("C", "D", "D", "A"))
+  mc <- build_mcml(seqs, list(Z = c("A", "B"), G = c("C", "D")))
+  expect_error(permutation_diagnostics(mc, actor = "id", iter = 10),
+               class = "nestimate_bad_input")
 })

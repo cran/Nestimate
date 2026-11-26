@@ -22,6 +22,16 @@ test_that(".mpt_stationary returns valid stationary distribution", {
 
 # ---- passage_time() basics ----
 
+test_that("markov_stability keeps recurrence times for separate closed classes", {
+  P <- matrix(c(0, 1, 0, 1, 0, 0, 0, 0, 1), 3, 3, byrow = TRUE,
+              dimnames = list(c("A", "B", "C"), c("A", "B", "C")))
+  result <- markov_stability(P)
+  expect_equal(result$stability$return_time, c(2, 2, 1))
+  expect_equal(result$stability$return_time, unname(result$mpt$return_times))
+  expect_true(all(is.na(result$stability$stationary_prob)))
+  expect_equal(result$mpt$matrix["A", "C"], Inf)
+})
+
 test_that("passage_time returns net_mpt with correct structure", {
   pt <- passage_time(.P3)
   expect_s3_class(pt, "net_mpt")
@@ -94,7 +104,7 @@ test_that("passage_time errors on zero-sum row and names the dead state", {
   P_dead["B", ] <- 0  # B has no outgoing transitions
   expect_error(
     passage_time(P_dead),
-    "zero-sum row.*B.*not.*ergodic"
+    "zero-sum row.*B.*no outgoing transitions"
   )
 })
 
@@ -103,7 +113,7 @@ test_that("markov_stability errors on zero-sum row and names the dead state", {
   P_dead["C", ] <- 0
   expect_error(
     markov_stability(P_dead),
-    "zero-sum row.*C.*not.*ergodic"
+    "zero-sum row.*C.*no outgoing transitions"
   )
 })
 
@@ -137,11 +147,20 @@ test_that("print.net_mpt runs without error", {
 test_that("summary.net_mpt returns expected data frame", {
   pt <- passage_time(.P3)
   sm <- summary(pt)
-  expect_s3_class(sm, "summary.net_mpt")
-  expect_true(is.data.frame(sm$table))
-  expect_equal(nrow(sm$table), 3L)
-  expect_named(sm$table, c("state", "return_time", "stationary",
-                            "mean_out", "mean_in"))
+  expect_identical(class(sm), "data.frame")
+  expect_equal(nrow(sm), 3L)
+  expect_named(sm, c("state", "return_time", "stationary",
+                     "mean_out", "mean_in"))
+  # one row per ordered pair of distinct states, the matrix's off-diagonal
+  pairs <- summary(pt, table = "pairs")
+  expect_named(pairs, c("from", "to", "passage_time"))
+  expect_equal(nrow(pairs), 3L * 3L)
+  expect_equal(pairs$passage_time[pairs$from == "A" & pairs$to == "B"],
+               pt$matrix["A", "B"])
+  # the diagonal is kept: the mean return time
+  expect_equal(pairs$passage_time[pairs$from == "A" & pairs$to == "A"],
+               pt$matrix["A", "A"])
+  expect_error(summary(pt, table = "rows"), "should be one of")
 })
 
 # ---- plot.net_mpt ----
@@ -200,9 +219,11 @@ test_that("print.net_markov_stability runs without error", {
   expect_output(print(ms), "Markov Stability")
 })
 
-test_that("summary.net_markov_stability prints attractor info", {
+test_that("markov_stability names the attractor when printed, not in summary()", {
   ms <- markov_stability(.P3)
-  expect_output(summary(ms), "Most accessible")
+  expect_output(print(ms), "attractor: ")
+  expect_silent(tab <- summary(ms))
+  expect_identical(tab, ms$stability)
 })
 
 test_that("plot.net_markov_stability returns a ggplot", {
@@ -325,4 +346,74 @@ test_that("markov_stability dispatches over netobject_group", {
                  info = sprintf("group %s", nm))
   }
   expect_invisible(print(ms_grp))
+})
+
+test_that("passage_time gives Inf for states not reached with certainty", {
+  # a <-> b transient, c absorbing. By hand: m_ab = 1 / 0.5 = 2;
+  # m_ac = 1 + .5 m_ac + .5 m_bc and m_bc = 1 + .2 m_ac + .3 m_bc give
+  # m_ac = 4.8, m_bc = 2.8; c never leaves, so every time out of c is Inf,
+  # and b -> a is Inf (b may be absorbed first). The former epsilon floor
+  # returned ~1e15 here with a warning.
+  P <- rbind(c(.5, .5, 0), c(.2, .3, .5), c(0, 0, 1))
+  dimnames(P) <- list(c("a", "b", "c"), c("a", "b", "c"))
+  pt <- expect_silent(passage_time(P))
+  M <- pt$matrix
+  expect_equal(M["a", "b"], 2)
+  expect_equal(M["a", "c"], 4.8)
+  expect_equal(M["b", "c"], 2.8)
+  expect_identical(unname(M["c", c("a", "b")]), c(Inf, Inf))
+  expect_identical(M["b", "a"], Inf)
+  expect_identical(unname(pt$return_times), c(Inf, Inf, 1))
+  expect_equal(unname(pt$stationary), c(0, 0, 1))
+
+  # Two absorbing states: no error, Inf across, NA stationary (not unique).
+  P2 <- rbind(c(1, 0, 0), c(.2, .3, .5), c(0, 0, 1))
+  dimnames(P2) <- dimnames(P)
+  pt2 <- passage_time(P2)
+  expect_identical(unname(diag(pt2$matrix)), c(1, Inf, 1))
+  expect_true(all(is.infinite(pt2$matrix[row(P2) != col(P2)])))
+  expect_true(all(is.na(pt2$stationary)))
+})
+
+test_that("hitting-time route equals Kemeny-Snell on an irreducible chain", {
+  P <- rbind(c(.2, .5, .3), c(.4, .1, .5), c(.3, .3, .4))
+  dimnames(P) <- list(c("a", "b", "c"), c("a", "b", "c"))
+  pi <- .mpt_stationary(P)
+  expect_equal(.mpt_hitting_times(P), {
+    M <- .mpt_full(P, pi); dimnames(M) <- dimnames(P); M
+  }, tolerance = 1e-10)
+})
+
+# ---- summary() of grouped results: one tidy table ----
+
+test_that("summary of grouped passage times and stability stacks the groups", {
+  seqs <- data.frame(T1 = c("A", "B", "C", "A", "B", "C"),
+                     T2 = c("B", "B", "A", "C", "A", "C"),
+                     T3 = c("C", "A", "B", "B", "C", "A"),
+                     T4 = c("A", "C", "C", "A", "B", "B"),
+                     cond = rep(c("x", "y"), each = 3),
+                     stringsAsFactors = FALSE)
+  nets <- build_network(seqs, method = "relative", group = "cond")
+
+  pt <- passage_time(nets)
+  pt_tab <- summary(pt)
+  expect_true(is.data.frame(pt_tab))
+  expect_identical(names(pt_tab)[1], "group")
+  expect_equal(nrow(pt_tab), 2L * 3L)
+  # each group's rows are that group's own summary, unchanged
+  expect_equal(pt_tab[pt_tab$group == "y", -1], summary(pt[["y"]]),
+               ignore_attr = TRUE)
+  pairs <- summary(pt, table = "pairs")
+  expect_identical(names(pairs), c("group", "from", "to", "passage_time"))
+  expect_equal(nrow(pairs), 2L * 3L * 3L)
+
+  ms <- markov_stability(nets)
+  ms_tab <- summary(ms)
+  expect_true(is.data.frame(ms_tab))
+  expect_identical(names(ms_tab), c("group", names(ms[["x"]]$stability)))
+  expect_equal(ms_tab[ms_tab$group == "x", -1], ms[["x"]]$stability,
+               ignore_attr = TRUE)
+  # invariant: stationary probabilities sum to 1 within each group
+  expect_equal(as.vector(tapply(ms_tab$stationary_prob, ms_tab$group, sum)),
+               c(1, 1))
 })

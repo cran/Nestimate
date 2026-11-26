@@ -99,16 +99,13 @@ test_that("permutation works with method='relative'", {
                      "weight_x", "weight_y") %in% names(perm$summary)))
 })
 
-test_that("permutation warns for one-sequence transition networks", {
+test_that("permutation refuses one-sequence transition networks", {
   long <- data.frame(action = c("A", "B", "C", "A"),
                      stringsAsFactors = FALSE)
   net <- suppressMessages(build_tna(long, action = "action"))
 
-  expect_warning(
-    perm <- permutation(net, net, iter = 2L, seed = 1),
-    class = "nestimate_single_sequence"
-  )
-  expect_s3_class(perm, "net_permutation")
+  expect_error(permutation(net, net, iter = 2L, seed = 1),
+               class = "nestimate_single_sequence")
 })
 
 test_that("permutation works with method='frequency'", {
@@ -174,8 +171,8 @@ test_that("permutation dispatches for wtna_mixed and matches components", {
     B = c(1L, 0L, 1L, 0L, 1L, 0L),
     C = c(0L, 1L, 1L, 0L, 0L, 1L)
   )
-  mixed1 <- wtna(df1, method = "both")
-  mixed2 <- wtna(df2, method = "both")
+  mixed1 <- wtna(.with_units(df1, 2L), method = "both", actor = "unit", window_size = 1L)
+  mixed2 <- wtna(.with_units(df2, 2L), method = "both", actor = "unit", window_size = 1L)
 
   mixed_perm <- permutation(mixed1, mixed2, iter = 20L, seed = 1)
   tran_ref <- permutation(mixed1$transition, mixed2$transition,
@@ -193,8 +190,8 @@ test_that("permutation dispatches for wtna_mixed and matches components", {
 test_that("wtna_mixed permutation print and summary methods work", {
   df1 <- data.frame(A = c(1L, 0L, 1L, 0L), B = c(0L, 1L, 0L, 1L))
   df2 <- data.frame(A = c(0L, 1L, 0L, 1L), B = c(1L, 0L, 1L, 0L))
-  perm <- permutation(wtna(df1, method = "both"),
-                      wtna(df2, method = "both"),
+  perm <- permutation(wtna(.with_units(df1, 2L), method = "both", actor = "unit", window_size = 1L),
+                      wtna(.with_units(df2, 2L), method = "both", actor = "unit", window_size = 1L),
                       iter = 10L, seed = 1)
 
   out <- capture.output(print(perm))
@@ -660,4 +657,133 @@ test_that("permutation(measures=) returns a tna-shaped centralities block", {
   # unknown measure errors
   expect_error(permutation(n1, n2, iter = 10, measures = "Nope"),
                "Unknown measures")
+})
+
+test_that("permutation(measures=) compares Diffusion on the 0-1 scale", {
+  set.seed(3)
+  s1 <- as.data.frame(matrix(sample(c("A","B","C","D"), 240, TRUE), ncol = 6))
+  s2 <- as.data.frame(matrix(sample(c("A","B","C","D"), 240, TRUE), ncol = 6))
+  n1 <- build_network(s1, method = "relative")
+  n2 <- build_network(s2, method = "relative")
+  p <- permutation(n1, n2, iter = 20, measures = "Diffusion", seed = 1)
+  c1 <- suppressMessages(net_centrality(n1, measures = "Diffusion"))
+  c2 <- suppressMessages(net_centrality(n2, measures = "Diffusion"))
+  expect_equal(p$centralities$diffs_true$Diffusion,
+               unname(c1$Diffusion - c2$Diffusion), tolerance = 1e-12)
+  expect_true(all(abs(p$centralities$diffs_true$Diffusion) <= 1))
+})
+
+test_that("range normalization does not stretch rounding error", {
+  nearly_constant <- c(5 + 4 * .Machine$double.eps, rep(5, 4))
+  expect_true(all(is.nan(.range01_tna(nearly_constant))))
+  expect_equal(.range01_tna(c(1, 2, 3)), c(0, 0.5, 1))
+})
+
+# ---- glasso null uses the observed networks' estimator ----
+
+test_that("glasso shuffles are estimated like the observed networks", {
+  # The estimator a shuffle applies, run on a network's own rows, must give
+  # that network's weights: the observed difference and its null then come
+  # from one procedure. The former pooled 50-value path differed by ~1e-2.
+  net0 <- build_network(srl_strategies[1:120, ], method = "glasso")
+  expect_true(sum(net0$weights != 0) > 0)
+  est <- .perm_row_estimator("glasso", net0$params, net0$nodes$label)
+  expect_equal(unname(est(net0$data)), unname(net0$weights), tolerance = 1e-12)
+
+  net1 <- build_network(.make_freq_data(n = 80, p = 4, seed = 1),
+                        method = "glasso")
+
+  net2 <- build_network(.make_freq_data(n = 80, p = 4, seed = 2),
+                        method = "glasso", params = list(gamma = 0.25))
+  expect_error(permutation(net1, net2, iter = 2L),
+               class = "nestimate_bad_input")
+  net3 <- build_network(.make_freq_data(n = 80, p = 4, seed = 2),
+                        method = "glasso")
+  expect_warning(permutation(net1, net3, iter = 2L, seed = 1, nlambda = 50L),
+                 class = "nestimate_ignored_argument")
+})
+
+# ---- two association networks must share their estimator settings ----
+
+# Every shuffle is estimated with x's settings. With a Pearson x and a
+# Spearman y on the same rows the observed difference is the difference
+# between the two correlations, and no shuffle reproduces it.
+test_that("association networks built with different settings are refused", {
+  d <- .make_freq_data(n = 80, p = 4, seed = 1)
+  pearson <- build_network(d, method = "cor")
+  spearman <- build_network(d, method = "cor",
+                            params = list(cor_method = "spearman"))
+  expect_error(permutation(pearson, spearman, iter = 5L, seed = 1),
+               class = "nestimate_estimator_mismatch")
+  expect_error(permutation(pearson, spearman, paired = TRUE, iter = 5L,
+                           seed = 1),
+               class = "nestimate_estimator_mismatch")
+  expect_error(compare_networks(pearson, spearman, test = "permutation",
+                                iter = 5L, seed = 1),
+               class = "nestimate_estimator_mismatch")
+  expect_error(permutation(build_network(d, method = "pcor"),
+                           build_network(d, method = "pcor",
+                                         params = list(cor_method = "kendall")),
+                           iter = 5L, seed = 1),
+               class = "nestimate_estimator_mismatch")
+  # a default written out is the same setting as a default left out
+  written <- build_network(d, method = "cor",
+                           params = list(cor_method = "pearson"))
+  same <- permutation(pearson, written, paired = TRUE, iter = 5L, seed = 1)
+  expect_true(all(same$diff == 0))
+  expect_true(all(same$p_values == 1))
+  # the same rows under one setting: every swap reproduces the observed 0
+  both_spearman <- permutation(spearman, spearman, paired = TRUE, iter = 5L,
+                               seed = 1)
+  expect_true(all(both_spearman$p_values == 1))
+})
+
+test_that("ising networks built with different settings are refused", {
+  skip_if_not_installed("glmnet")
+  set.seed(4)
+  latent <- stats::rnorm(150)
+  b <- as.data.frame(lapply(1:4, function(i)
+    as.integer(latent + stats::rnorm(150) > 0)))
+  names(b) <- paste0("v", 1:4)
+  and_rule <- build_network(b, method = "ising")
+  or_rule <- build_network(b, method = "ising", params = list(rule = "OR"))
+  expect_error(permutation(and_rule, or_rule, iter = 3L, seed = 1),
+               class = "nestimate_estimator_mismatch")
+})
+
+# ---- adjust is validated upfront ----
+
+test_that("an unknown adjust is refused before anything runs", {
+  expect_error(permutation("a", "b", adjust = "zzz"),
+               class = "nestimate_bad_input")
+})
+
+# ---- adjust corrects over the tested edges only (owner, 2026-11-08; tna) ----
+
+test_that("adjust corrects only the tested edges, each undirected pair once", {
+  x_seq <- as.data.frame(matrix(rep(c("A", "B", "A", "B", "C"), 20), 20, 5,
+                                byrow = TRUE))
+  y_seq <- as.data.frame(matrix(rep(c("A", "A", "A", "C", "B"), 20), 20, 5,
+                                byrow = TRUE))
+  check_family <- function(method, undirected) {
+    nx <- build_network(x_seq, method = method)
+    ny <- build_network(y_seq, method = method)
+    raw <- permutation(nx, ny, iter = 200, seed = 7)$p_values
+    bon <- permutation(nx, ny, iter = 200, adjust = "bonferroni",
+                       seed = 7)$p_values
+    tested <- nx$weights != 0 | ny$weights != 0
+    family <- if (undirected) tested & upper.tri(tested, diag = TRUE) else
+      tested
+    m <- sum(family)
+    expect_equal(bon[family], pmin(1, raw[family] * m))
+    expect_true(all(bon[!tested] == 1))
+    if (undirected) expect_equal(bon, t(bon))
+    m
+  }
+  # Directed: A->A, A->B, A->C, B->A, B->C, C->B -> 6 tested cells of 9
+  expect_equal(check_family("relative", undirected = FALSE), 6L)
+  # Undirected co-occurrence: pairs counted once on the upper triangle with
+  # the diagonal; non-zero in either: A-A, A-B, A-C, B-B, B-C (C-C is 0 in
+  # both) -> 5
+  expect_equal(check_family("co_occurrence", undirected = TRUE), 5L)
 })

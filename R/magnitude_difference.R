@@ -38,11 +38,18 @@ utils::globalVariables(c(
   )
 }
 
-# Min-max scale a matrix's values to [0, 1].
+# TRUE when a range has (numerically) no width: every value is the same.
+.magdiff_flat <- function(rng) isTRUE(all.equal(rng[1L], rng[2L]))
+
+# Min-max scale a matrix's values to [0, 1]. A constant matrix has no range
+# to stretch: every value is tied, so it goes to the middle, 0.5, the value
+# rank_minmax gives tied values (returning the raw values compared counts
+# with probabilities unscaled).
 .magdiff_minmax <- function(M) {
   v <- as.vector(M); rng <- range(v, finite = TRUE)
-  if (diff(rng) == 0) return(M)
-  out <- M; out[] <- (v - rng[1]) / diff(rng); out
+  out <- M
+  if (.magdiff_flat(rng)) { out[] <- 0.5; return(out) }
+  out[] <- (v - rng[1]) / diff(rng); out
 }
 
 # Rank-min-max: rank each matrix's values, scale ranks to [0, 1]. Puts FTNA
@@ -50,8 +57,9 @@ utils::globalVariables(c(
 # native units.
 .magdiff_rank_minmax <- function(M) {
   v <- as.vector(M)
-  rks <- rank(v, ties.method = "average")
   out <- M
+  if (length(v) < 2L) { out[] <- 0.5; return(out) }  # one cell: 0 / 0
+  rks <- rank(v, ties.method = "average")
   out[] <- (rks - 1) / (length(v) - 1)
   out
 }
@@ -64,46 +72,83 @@ utils::globalVariables(c(
   ref_v <- as.vector(ref)
   rng_M <- range(v, finite = TRUE)
   rng_R <- range(ref_v, finite = TRUE)
-  if (diff(rng_M) == 0) return(M)
   out <- M
+  # A constant matrix is one point, which a linear map can only send to one
+  # point: the middle of the reference range (the reference's own value
+  # when it is constant too). Returning the raw counts left them in count
+  # units against probabilities.
+  if (.magdiff_flat(rng_M)) { out[] <- mean(rng_R); return(out) }
   out[] <- rng_R[1] + (v - rng_M[1]) / diff(rng_M) * diff(rng_R)
   out
 }
 
-#' Magnitude difference between the frequency and probability views
+#' Measure how far frequency and probability networks disagree
 #'
-#' Quantifies, per edge, how much row-normalization moves a transition
-#' network between its two natural summaries: raw transition counts
-#' (frequency / FTNA, `build_network(method = "frequency")`) and
+#' @description
+#' `magnitude_difference()` measures, edge by edge, how far the two usual
+#' summaries of one set of sequences disagree: the raw transition counts
+#' (frequency network, FTNA, `build_network(method = "frequency")`) and the
 #' row-conditional probabilities (TNA, `build_network(method = "relative")`).
-#' The two matrices rank edges differently - an edge that is large in counts
-#' can be modest in probability, and a rare-source edge can dominate its row
-#' in probability. The per-edge discrepancy on a common scale is the
-#' *magnitude difference*.
+#' It builds both networks from the same event log or wide sequences, puts
+#' the two weight matrices on a common scale and returns the per-edge
+#' discrepancy, the *magnitude difference*, under one of five metrics.
 #'
-#' @param data Long- or wide-format event log (`data.frame`).
-#' @param actor,action,time Column names in `data` (long format). `time` may
-#'   be `NULL`.
-#' @param metric Discrepancy metric. One of `"abs_diff"` (default; absolute
-#'   difference, simplest and most robust), `"chord_dist"` (chord distance on
-#'   the unit sphere), `"atanh_diff"` (Fisher z-style on a bounded scale),
-#'   `"geom_norm_diff"` (geometric-mean normalized; amplifies small edges),
-#'   `"cv_inflation"` (per-vector SD-standardized then absolute difference).
-#' @param scale How the two weight matrices are placed on a common scale
-#'   before differencing. `"tna_range"` (default) rescales FTNA linearly into
-#'   TNA's `[min, max]` range and leaves TNA untouched, so the difference is
-#'   in TNA probability units. `"rank_minmax"` converts each matrix's values
-#'   to ranks scaled to `[0, 1]` (ordinal). `"minmax"` scales each matrix's
-#'   raw values to `[0, 1]` separately (asymmetric - TNA's max and FTNA's max
-#'   map to the same value despite differing native ranges). `"none"` uses
-#'   raw weights.
-#' @param format Input format passed through to [build_network()];
-#'   `"auto"` (default) treats the data as wide when `action` is not a column.
+#' The two matrices rank edges differently because row normalisation
+#' divides each count by its source state's total: an edge that is large in
+#' counts can be modest in probability when its source state is frequent,
+#' and an edge from a rare source state can dominate its row in
+#' probability. A large magnitude difference marks an edge whose importance
+#' depends on which view is reported; it says nothing about sampling
+#' uncertainty, which [bootstrap_network()] estimates for each view.
 #'
-#' @return An object of class `"magnitude_difference"`: a list with
-#'   `$edges` (per-edge `data.frame` with columns `from`, `to`, `ftna`,
-#'   `tna`, `signed` = `tna - ftna`, and `value` = the chosen metric),
-#'   `$metric`, `$scale`, `$weights_ftna`, `$weights_tna`, and `$states`.
+#' @param data The event log (long format, with `action` set) or wide
+#'   sequences, as a data frame.
+#' @param actor,action,time The columns of a long event log, as in
+#'   [build_network()]. Column names are not read: without `action` the
+#'   data is read as wide sequences, and a frame whose roles cannot be told
+#'   raises an error of class `nestimate_bad_input`, as does a name that is
+#'   not a column of `data`. Default `NULL`.
+#' @param metric The discrepancy metric, computed on the two scaled weight
+#'   vectors. `"abs_diff"` (default) is the absolute difference;
+#'   `"chord_dist"` the absolute difference after each vector is scaled to
+#'   unit length (chord distance on the unit sphere); `"atanh_diff"` the
+#'   absolute difference of the Fisher z (`atanh()`) transforms, with values
+#'   capped at `1 - 1e-6`, so it needs weights in \[0, 1) and is not
+#'   meaningful with `scale = "none"`; `"geom_norm_diff"` the absolute
+#'   difference after each vector is divided by its geometric mean (of the
+#'   weights plus 0.001, so zeros are allowed), which enlarges small edges;
+#'   and `"cv_inflation"` the absolute difference after each vector is
+#'   divided by its standard deviation (at least 0.001).
+#' @param scale How the two weight matrices are put on a common scale before
+#'   differencing. `"tna_range"` (default) rescales the counts linearly into
+#'   the `[min, max]` range of the probabilities and leaves the probabilities
+#'   as they are, so the difference is in probability units. `"rank_minmax"`
+#'   replaces each matrix's values by their ranks scaled to \[0, 1\]
+#'   (ordinal). `"minmax"` scales each matrix to \[0, 1\] separately, so the
+#'   two maxima map to the same value although their native ranges differ.
+#'   `"none"` uses the raw weights. A matrix whose weights are all equal has
+#'   no range to rescale and maps to the middle of the target range (0.5,
+#'   or for `"tna_range"` the middle of the probability range).
+#' @param format The input format passed to [build_network()]. `"auto"`
+#'   (default) reads wide sequences when `action` is `NULL` and an event log
+#'   otherwise; `"long"` and `"wide"` force a reading. `"long"` needs
+#'   `action`; without it, an error of class `nestimate_bad_input` is
+#'   raised.
+#'
+#' @return A `magnitude_difference` object. `print()` reports the metric,
+#'   the scale, the states, the number of edges and the minimum, quartiles,
+#'   mean and maximum of the magnitude differences; `summary()` returns the
+#'   edges, largest difference first; `plot()` draws them.
+#'   The object's fields:
+#' \describe{
+#'   \item{edges}{One row per ordered pair of states (the self-transitions
+#'     and absent edges included), with the columns `from`, `to`, `ftna` and
+#'     `tna` (the scaled weights), `signed` (`tna - ftna`) and `value` (the
+#'     chosen metric).}
+#'   \item{metric, scale}{The metric and scale used.}
+#'   \item{weights_ftna, weights_tna}{The two scaled weight matrices.}
+#'   \item{states}{The state names.}
+#' }
 #'
 #' @examples
 #' data(group_regulation_long, package = "Nestimate")
@@ -111,6 +156,7 @@ utils::globalVariables(c(
 #'                             actor = "Actor", action = "Action",
 #'                             time = "Time")
 #' print(fit)
+#' summary(fit, n = 5)
 #' \donttest{
 #' # The polar portrait shows which edges row-normalization promotes.
 #' plot(fit)                       # stacked polar portrait
@@ -118,7 +164,7 @@ utils::globalVariables(c(
 #' }
 #' @seealso [build_network()], [compare_model()]
 #' @export
-magnitude_difference <- function(data, actor = "Actor", action = "Action",
+magnitude_difference <- function(data, actor = NULL, action = NULL,
                                  time = NULL,
                                  metric = c("abs_diff", "chord_dist",
                                             "atanh_diff", "geom_norm_diff",
@@ -129,20 +175,37 @@ magnitude_difference <- function(data, actor = "Actor", action = "Action",
   metric <- match.arg(metric)
   scale  <- match.arg(scale)
   format <- match.arg(format)
-  stopifnot(is.data.frame(data))
+  .assert("`data` must be a data frame" = is.data.frame(data))
+  # an explicit long reading without an action column used to fall back to
+  # the wide reading silently
+  if (identical(format, "long") && is.null(action)) {
+    stop(errorCondition(paste0(
+      "magnitude_difference(): `format = \"long\"` reads an event log and ",
+      "needs `action`, the column of actions."),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  .check_declared_columns(data, "magnitude_difference()", actor = actor,
+                          action = action, time = time)
+  if (is.null(action) && identical(format, "auto")) {
+    .refuse_undeclared_roles(data, "magnitude_difference()",
+                             taken = c(actor, time),
+                             wide = "`format = \"wide\"`",
+                             whole_frame = TRUE)
+  }
 
   # Build both views. Wide-format input (one sequence per row, columns =
   # positions) is detected by the absence of an `action` column.
   is_wide <- format == "wide" ||
-             (format == "auto" && !(action %in% names(data)))
+             (format == "auto" &&
+                (is.null(action) || !action %in% names(data)))
   if (is_wide) {
     args_f <- list(data = data, method = "frequency", format = "wide")
     args_t <- list(data = data, method = "relative",  format = "wide")
   } else {
     args_f <- list(data = data, actor = actor, action = action,
-                   method = "frequency")
+                   method = "frequency", format = "long")
     args_t <- list(data = data, actor = actor, action = action,
-                   method = "relative")
+                   method = "relative", format = "long")
     if (!is.null(time)) { args_f$time <- time; args_t$time <- time }
   }
   net_f <- do.call(build_network, args_f)
@@ -185,13 +248,32 @@ magnitude_difference <- function(data, actor = "Actor", action = "Action",
 }
 
 #' @rdname magnitude_difference
-#' @param x For the \code{print()} and \code{plot()} methods: an object of class \code{magnitude_difference}.
-#' @param ... In \code{plot.magnitude_difference()}: Ignored. In \code{print.magnitude_difference()}: Passed to plotting helpers (ignored by `print`).
-#' @param type Plot style, `"stacked"` (default) or `"circular"`.
-#' @param min_show For `type = "circular"`, drop edges whose magnitude is below this fraction of the maximum.
-#' @param title Plot title. `NULL` generates one from the metric and scale.
-#' @return In \code{print.magnitude_difference()}: `print` invisibly returns `x`.
-#' @return In \code{plot.magnitude_difference()}: `plot` returns a `ggplot` object.
+#' @param x For the `print()` and `plot()` methods: a `magnitude_difference`
+#'   object.
+#' @param ... For the `plot()` method: further settings of the drawing.
+#'   
+#' * `"stacked"`: `threshold` (the magnitude marked "small" in the colour key, default 10% of the largest), the radii `r_inner`, `r_outer` and `gap_rad`, and the labels `label_offset`, `label_size` and `src_label_size`;
+#' * `"circular"`: `self_loops` (default `TRUE`), `label_offset` and `edge_curve`.
+#' 
+#'  The `print()` and `summary()` methods ignore it.
+#' @param type For the `plot()` method: the kind of plot. `"stacked"`
+#'   (default) is a polar portrait with one sector per source state and one
+#'   wedge per edge, grey up to the smaller of the two scaled weights and
+#'   coloured by the magnitude difference from there to the larger; edges
+#'   absent from both views are left out. `"circular"` is a chord-style
+#'   diagram of the signed difference (`tna - ftna`), its colour giving the
+#'   sign and its width and opacity the magnitude.
+#' @param min_show For `type = "circular"`: edges whose magnitude difference
+#'   is below this fraction of the largest are left out. Default `0.01`.
+#' @param state_colors For the `plot()` method with `type = "stacked"`:
+#'   colours for the source states, for this figure only, named
+#'   (`c(state = "#0072B2")`) or one per state in `states` order. Default
+#'   `NULL`: Okabe-Ito dealt in alphabetical order, as every figure deals
+#'   them.
+#' @param title For the `plot()` method: the plot title. Default `NULL`,
+#'   which names the metric and the scale.
+#' @return For the `plot()` method: a `ggplot` object. The `print()` method
+#'   returns `x` invisibly.
 #' @export
 print.magnitude_difference <- function(x, ...) {
   cat("magnitude_difference object\n")
@@ -202,6 +284,28 @@ print.magnitude_difference <- function(x, ...) {
   cat("  magnitude-difference summary (", x$metric, "):\n", sep = "")
   print(summary(x$edges$value))
   invisible(x)
+}
+
+#' @rdname magnitude_difference
+#' @param object For the `summary()` method: a `magnitude_difference`
+#'   object.
+#' @param n For the `summary()` method: the number of edges to return, the
+#'   largest differences first. Default `NULL` returns every edge.
+#' @return For the `summary()` method: a data frame with one row per
+#'   ordered pair of states and the columns `from`, `to`, `ftna`, `tna`,
+#'   `signed` and `value`, sorted by `value` from largest to smallest (ties
+#'   by `from`, then `to`). A positive `signed` marks an edge the
+#'   probability view makes larger than the count view.
+#' @export
+summary.magnitude_difference <- function(object, n = NULL, ...) {
+  .assert("`n` must be NULL or a single positive whole number" =
+            is.null(n) || (is.numeric(n) && length(n) == 1L && !is.na(n) &&
+                             n >= 1 && n == round(n)))
+  ed <- object$edges
+  ed <- ed[order(-ed$value, ed$from, ed$to), , drop = FALSE]
+  if (!is.null(n)) ed <- utils::head(ed, n)
+  rownames(ed) <- NULL
+  ed
 }
 
 # --- diverging palette for the circular (chord) plot ----------------------
@@ -323,6 +427,7 @@ print.magnitude_difference <- function(x, ...) {
 }
 
 .magdiff_stacked <- function(ed, title = NULL, threshold = NULL,
+                             palette = NULL,
                              r_inner = 0.45, r_outer = 1.00,
                              gap_rad = 0.06, label_offset = 0.04,
                              label_size = 3.4, src_label_size = 4.1) {
@@ -333,9 +438,10 @@ print.magnitude_difference <- function(x, ...) {
 
   from_nodes <- sort(unique(ed$from))
   n_from <- length(from_nodes)
-  node_col <- stats::setNames(.okabe_ito[((seq_len(n_from) - 1L)
-                                    %% length(.okabe_ito)) + 1L],
-                       from_nodes)
+  # the states keep the colours every figure gives them, whichever have
+  # outgoing edges here
+  palette <- palette %||% .figure_palette(list(), unique(c(ed$from, ed$to)))
+  node_col <- stats::setNames(unname(palette[from_nodes]), from_nodes)
 
   # sector start / size - vectorized via cumsum (no for loop). unname() so
   # the from-state names do not propagate into per-sector data.frames (which
@@ -469,13 +575,15 @@ print.magnitude_difference <- function(x, ...) {
 #' @export
 plot.magnitude_difference <- function(x, type = c("stacked", "circular"),
                                       min_show = 0.01,
-                                      title = NULL, ...) {
+                                      title = NULL, state_colors = NULL,
+                                      ...) {
   type <- match.arg(type)
   if (is.null(title))
     title <- sprintf("Magnitude difference - %s (%s scaling)",
                       x$metric, x$scale)
   if (type == "stacked") {
-    .magdiff_stacked(x$edges, title = title, ...)
+    .magdiff_stacked(x$edges, title = title,
+                     palette = .figure_palette(x, x$states, state_colors), ...)
   } else {
     .magdiff_circular(x$edges, title = title, min_show = min_show, ...)
   }

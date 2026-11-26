@@ -1,17 +1,27 @@
-#' Estimate a Network (Deprecated)
+#' Estimate a network (deprecated)
 #'
 #' @description
-#' This function is deprecated. Use \code{\link{build_network}} instead.
+#' `estimate_network()` is deprecated: use [build_network()] instead. It
+#' passes its arguments to [build_network()] unchanged and returns what that
+#' returns, after a warning of class `deprecatedWarning`.
 #'
-#' @inheritParams build_network
-#' @param method Character. Defaults to \code{"relative"} for backward
-#'   compatibility.
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
+#' @param data The data, as for [build_network()].
+#' @param params Settings for the estimator, as a named list, as on the
+#'   method's page (for example [build_glasso()]). Default `list()`.
+#' @param scaling,threshold As in [build_network()].
+#' @param level Multilevel decomposition for the association methods, as in
+#'   [build_cor()]. Default `NULL`.
+#' @param method The estimator, as in [build_network()]. Default
+#'   `"relative"`, kept for backward compatibility; [build_network()] has no
+#'   default.
+#' @param ... Further arguments for [build_network()], such as `actor`,
+#'   `action`, `time` or `group`.
 #'
-#' @return A \code{netobject} (see \code{\link{build_network}}).
+#' @return A `netobject`, exactly as [build_network()] returns it (a
+#'   `netobject_group` or `netobject_ml` when `...` or `level` asks for one).
 #'
 #' @examples
-#' data <- data.frame(A = c("x","y","z","x"), B = c("y","x","z","y"))
+#' data <- data.frame(T1 = c("x","y","z","x"), T2 = c("y","x","z","y"))
 #' net <- estimate_network(data, method = "relative")
 #'
 #' @seealso \code{\link{build_network}}
@@ -40,145 +50,45 @@ estimate_network <- function(data,
 
 # ---- Convenience wrappers for build_network ----
 
-#' Build a Transition Network (TNA)
-#'
-#' Convenience wrapper for \code{build_network(method = "relative")}.
-#' Computes row-normalized transition probabilities from sequence data.
-#'
-#' @inheritParams build_network
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
-#' @return A \code{netobject} (see \code{\link{build_network}}).
-#' @seealso \code{\link{build_network}}
-#' @examples
-#' seqs <- data.frame(V1 = c("A","B","C"), V2 = c("B","C","A"))
-#' net <- build_tna(seqs)
-#' @export
-build_tna <- function(data, start = FALSE, end = FALSE, ...) {
-  build_network(data, method = "relative", start = start, end = end, ...)
+# The convenience wrappers fix `method`; say so, instead of R's
+# "formal argument matched by multiple actual arguments".
+.refuse_method_arg <- function(wrapper, method, dot_names) {
+  if ("method" %in% dot_names) {
+    stop(errorCondition(sprintf(paste0(
+      "%s() always uses method = \"%s\"; for another method call ",
+      "build_network(method = ...)."), wrapper, method),
+      class = "nestimate_bad_input", call = NULL))
+  }
 }
 
-#' Build a Frequency Transition Network (FTNA)
-#'
-#' Convenience wrapper for \code{build_network(method = "frequency")}.
-#' Computes raw transition counts from sequence data.
-#'
-#' @inheritParams build_network
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
-#' @return A \code{netobject} (see \code{\link{build_network}}).
-#' @seealso \code{\link{build_network}}
-#' @examples
-#' seqs <- data.frame(V1 = c("A","B","C"), V2 = c("B","C","A"))
-#' net <- build_ftna(seqs)
-#' @export
-build_ftna <- function(data, start = FALSE, end = FALSE, ...) {
-  build_network(data, method = "frequency", start = start, end = end, ...)
+# Calls build_network() from a wrapper with only the arguments the caller set,
+# each passed by name and evaluated in the wrapper's frame, plus the wrapper's
+# `...` in its place, so unnamed extras bind to build_network()'s formals as
+# they always did. build_network() treats a shaping argument the caller set
+# (`scaling`, `threshold`, `params`, `start`, `end`) as an override when it
+# rebuilds the networks of a clustering, so a wrapper must not pass its own
+# defaults on. "Set" is read from the matched call, as build_network() reads
+# it: an argument forwarded from a caller that left it missing is still set,
+# and evaluating it raises the same error a direct call raises.
+.forward_to_build_network <- function(wrapper, method, dot_names,
+                                      rename = character()) {
+  wrapper_env <- parent.frame()
+  .refuse_method_arg(wrapper, method, dot_names)
+  wrapper_call <- match.call(sys.function(sys.parent()),
+                             sys.call(sys.parent()), expand.dots = FALSE,
+                             envir = parent.frame(2L))
+  given <- setdiff(names(wrapper_call)[-1L], c("data", "...", ""))
+  # an alias's own name for a build_network() argument (build_latency()'s
+  # `floor` is `latency_floor`)
+  passed_as <- given
+  renamed <- passed_as %in% names(rename)
+  passed_as[renamed] <- rename[passed_as[renamed]]
+  forwarded <- c(list(quote(build_network), data = quote(data),
+                      method = method),
+                 stats::setNames(lapply(given, as.name), passed_as),
+                 list(quote(...)))
+  eval(as.call(forwarded), wrapper_env)
 }
-
-#' Build an Attention-Weighted Transition Network (ATNA)
-#'
-#' Convenience wrapper for \code{build_network(method = "attention")}.
-#' Computes decay-weighted transitions from sequence data.
-#'
-#' @inheritParams build_network
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
-#' @return A \code{netobject} (see \code{\link{build_network}}).
-#' @seealso \code{\link{build_network}}
-#' @examples
-#' seqs <- data.frame(V1 = c("A","B","C"), V2 = c("B","C","A"))
-#' net <- build_atna(seqs)
-#' @export
-build_atna <- function(data, start = FALSE, end = FALSE, ...) {
-  build_network(data, method = "attention", start = start, end = end, ...)
-}
-
-#' Build a Co-occurrence Network (CNA)
-#'
-#' Convenience wrapper for \code{build_network(method = "co_occurrence")}.
-#' Computes co-occurrence counts from binary or sequence data.
-#'
-#' @inheritParams build_network
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
-#' @return A \code{netobject} (see \code{\link{build_network}}).
-#' @seealso \code{\link{build_network}}, \code{\link{cooccurrence}} for
-#'   delimited-field, bipartite, and other non-sequence co-occurrence formats.
-#' @examples
-#' seqs <- data.frame(V1 = c("A","B","C"), V2 = c("B","C","A"))
-#' net <- build_cna(seqs)
-#' @export
-build_cna <- function(data, start = FALSE, end = FALSE, ...) {
-  build_network(data, method = "co_occurrence", start = start, end = end, ...)
-}
-
-#' Build a Correlation Network
-#'
-#' Convenience wrapper for \code{build_network(method = "cor")}.
-#' Computes Pearson correlations from numeric data.
-#'
-#' @inheritParams build_network
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
-#' @return A \code{netobject} (see \code{\link{build_network}}).
-#' @seealso \code{\link{build_network}}
-#' @examples
-#' data(srl_strategies)
-#' net <- build_cor(srl_strategies)
-#' @export
-build_cor <- function(data, ...) {
-  build_network(data, method = "cor", ...)
-}
-
-#' Build a Partial Correlation Network
-#'
-#' Convenience wrapper for \code{build_network(method = "pcor")}.
-#' Computes partial correlations from numeric data.
-#'
-#' @inheritParams build_network
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
-#' @return A \code{netobject} (see \code{\link{build_network}}).
-#' @seealso \code{\link{build_network}}
-#' @examples
-#' data(srl_strategies)
-#' net <- build_pcor(srl_strategies)
-#' @export
-build_pcor <- function(data, ...) {
-  build_network(data, method = "pcor", ...)
-}
-
-#' Build a Graphical Lasso Network (EBICglasso)
-#'
-#' Convenience wrapper for \code{build_network(method = "glasso")}.
-#' Computes L1-regularized partial correlations with EBIC model selection.
-#'
-#' @inheritParams build_network
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
-#' @return A \code{netobject} (see \code{\link{build_network}}).
-#' @seealso \code{\link{build_network}}
-#' @examples
-#' data(srl_strategies)
-#' net <- build_glasso(srl_strategies)
-#' @export
-build_glasso <- function(data, ...) {
-  build_network(data, method = "glasso", ...)
-}
-
-#' Build an Ising Network
-#'
-#' Convenience wrapper for \code{build_network(method = "ising")}.
-#' Computes L1-regularized logistic regression network for binary data.
-#'
-#' @inheritParams build_network
-#' @param ... Additional arguments passed to \code{\link{build_network}}.
-#' @return A \code{netobject} (see \code{\link{build_network}}).
-#' @seealso \code{\link{build_network}}
-#' @examples
-#' if (requireNamespace("glmnet", quietly = TRUE)) {
-#'   bin_data <- data.frame(matrix(rbinom(200, 1, 0.5), ncol = 5))
-#'   net <- build_ising(bin_data)
-#' }
-#' @export
-build_ising <- function(data, ...) {
-  build_network(data, method = "ising", ...)
-}
-
 
 # ---- Shared internal helpers ----
 # These are used by build_network(), bootstrap_network(), and other functions.
@@ -223,7 +133,14 @@ build_ising <- function(data, ...) {
 
 #' Apply scaling transformations to a network matrix
 #' @noRd
+.scaling_includes_zeros <- function(method) {
+  method %in% c("relative", "frequency", "co_occurrence", "attention", "ngram",
+                "gap", "reverse", "latency")
+}
+
 .apply_scaling <- function(mat, scaling, include_zeros = FALSE) {
+  # Loop kept: the scalings are applied in the order given, each to the
+  # result of the one before.
   for (s in scaling) {
     mat <- switch(s,
       minmax = {
@@ -326,11 +243,12 @@ build_ising <- function(data, ...) {
 #' @return Transformed data frame.
 #' @noRd
 .decompose_multilevel <- function(data, id_col, level) {
-  stopifnot(is.data.frame(data)) # nocov
+  .assert("`data` must be a data frame" = is.data.frame(data)) # nocov
   grp_var <- id_col[1]
 
   if (!grp_var %in% names(data)) {
-    stop("id_col '", grp_var, "' not found in data.", call. = FALSE)
+    stop(errorCondition(paste0("id_col '", grp_var, "' not found in data."),
+                        class = "nestimate_bad_input", call = NULL))
   }
 
   # Get numeric columns (exclude id columns and "rid")
@@ -339,7 +257,9 @@ build_ising <- function(data, ...) {
   keep <- setdiff(names(data)[numeric_cols], exclude)
 
   if (length(keep) < 2) {
-    stop("At least 2 numeric columns are required for multilevel decomposition.")
+    stop(errorCondition(
+      "At least 2 numeric columns are required for multilevel decomposition.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   mat <- data[, keep, drop = FALSE]
@@ -366,15 +286,17 @@ build_ising <- function(data, ...) {
     }
 
     if (nrow(mat) < 3) {
-      stop("Fewer than 3 rows remain after dropping ",
-           "single-observation persons.")
+      stop(errorCondition(paste0(
+        "Fewer than 3 rows remain after dropping ",
+        "single-observation persons."),
+        class = "nestimate_bad_input", call = NULL))
     }
 
     # Person-mean center each variable
     mat_m <- as.matrix(mat)
-    for (j in seq_len(ncol(mat_m))) {
-      mat_m[, j] <- mat_m[, j] - ave(mat_m[, j], id_vals, FUN = mean)
-    }
+    mat_m[] <- vapply(seq_len(ncol(mat_m)), function(j) {
+      mat_m[, j] - ave(mat_m[, j], id_vals, FUN = mean)
+    }, numeric(nrow(mat_m)))
 
     return(as.data.frame(mat_m))
   }

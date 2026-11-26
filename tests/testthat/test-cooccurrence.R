@@ -71,13 +71,13 @@ test_that("binary matrix input produces correct co-occurrence matrix", {
     nrow = 3, byrow = TRUE,
     dimnames = list(NULL, c("A", "B", "C"))
   )
-  net <- cooccurrence(bin)
+  net <- cooccurrence(bin, format = "binary")
   expect_equal(net$weights, .co_expected_raw)
 })
 
 test_that("binary data.frame input produces correct co-occurrence matrix", {
   df <- data.frame(A = c(1, 0, 1), B = c(1, 1, 0), C = c(1, 1, 1))
-  net <- cooccurrence(df)
+  net <- cooccurrence(df, format = "binary")
   expect_equal(net$weights, .co_expected_raw)
 })
 
@@ -117,7 +117,7 @@ test_that("all 6 formats produce the same co-occurrence matrix", {
 
   bin <- matrix(c(1, 1, 1, 0, 1, 1, 1, 0, 1), nrow = 3, byrow = TRUE,
                 dimnames = list(NULL, c("A", "B", "C")))
-  net_bin <- cooccurrence(bin)
+  net_bin <- cooccurrence(bin, format = "binary")
 
   df_wide <- data.frame(V1 = c("A", "B", "A"), V2 = c("B", "C", "C"),
                          V3 = c("C", NA, NA), stringsAsFactors = FALSE)
@@ -368,7 +368,7 @@ test_that("large number of items works", {
 
 test_that("binary matrix without colnames gets auto-named", {
   bin <- matrix(c(1, 0, 1, 1), nrow = 2)
-  net <- cooccurrence(bin)
+  net <- cooccurrence(bin, format = "binary")
   expect_equal(colnames(net$weights), c("V1", "V2"))
 })
 
@@ -385,4 +385,28 @@ test_that("min_occur filters before co-occurrence computation", {
   net <- cooccurrence(trans, min_occur = 2L)
   expect_false("D" %in% colnames(net$weights))
   expect_equal(net$weights["A", "B"], 2)
+})
+
+test_that("relative co-occurrence is directed and every cell is an edge", {
+  # Transactions {A,B}, {B,C}, {A,B,C}, {A,D}: C with diagonal =
+  # A: A3 B2 C1 D1 (sum 7); C: A1 B2 C2 (sum 5), so A->C = 1/7, C->A = 1/5.
+  net <- cooccurrence(list(c("A", "B"), c("B", "C"), c("A", "B", "C"),
+                           c("A", "D")), similarity = "relative")
+  expect_true(net$directed)
+  e <- net$edges
+  expect_equal(e$weight[e$from == 1 & e$to == 3], 1 / 7)
+  expect_equal(e$weight[e$from == 3 & e$to == 1], 1 / 5)
+  expect_identical(nrow(e), sum(net$weights != 0))
+})
+
+test_that("top_n on relative co-occurrence keeps the top directed cells", {
+  # Off-diagonal relative weights (diagonal = FALSE): d->a 1, c->b 2/3,
+  # a->b, b->a, b->c 1/2. top_n = 2 keeps d->a and c->b only.
+  df <- data.frame(id = c(1, 1, 2, 2, 2, 3, 3, 4, 5, 5),
+                   kw = c("a", "b", "a", "c", "b", "b", "c", "a", "a", "d"))
+  W <- cooccurrence(df, field = "kw", by = "id", similarity = "relative",
+                    diagonal = FALSE, top_n = 2)$weights
+  expect_identical(sum(W != 0), 2L)
+  expect_equal(W["d", "a"], 1)
+  expect_equal(W["c", "b"], 2 / 3)
 })

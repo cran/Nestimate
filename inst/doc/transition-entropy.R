@@ -11,10 +11,8 @@ knitr::opts_chunk$set(
 )
 has_cograph <- requireNamespace("cograph", quietly = TRUE)
 
-## -----------------------------------------------------------------------------
-library(Nestimate)
-
 ## ----fit----------------------------------------------------------------------
+library(Nestimate)
 net <- build_network(group_regulation_long, method = "relative",
                      actor = "Actor", action = "Action", time = "Time")
 te <- transition_entropy(net)
@@ -40,7 +38,7 @@ tr <- entropy_trajectory(group_regulation_long,
                          action = "Action", actor = "Actor", time = "Time",
                          group = "Achiever", window = 500, step = 100)
 summary(tr)
-plot(tr)
+plot(tr, seed = 1)
 
 ## ----bayes--------------------------------------------------------------------
 eb <- entropy_bayes(net, draws = 1000, seed = 1)

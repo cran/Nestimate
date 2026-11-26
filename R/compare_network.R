@@ -10,62 +10,142 @@
 
 #' Compare two networks descriptively
 #'
-#' Computes a battery of descriptive comparison metrics between two networks
-#' or two weight matrices: weight deviations (mean / median / RMS / max
-#' absolute difference, relative mean absolute difference, coefficient-of-
-#' variation ratio), four correlation measures (Pearson, Spearman, Kendall,
-#' distance correlation), five dissimilarity measures (Euclidean, Manhattan,
-#' Canberra, Bray-Curtis, Frobenius), five similarity measures (Cosine,
-#' Jaccard, Dice, Overlap, RV), pattern agreements, and side-by-side network
-#' metrics. Optionally adds centrality differences and centrality
-#' correlations.
+#' @description
+#' `compare_model()` compares two networks, or two weight matrices, edge by
+#' edge and returns a battery of descriptive agreement measures: weight
+#' deviations (mean, median, root-mean-square and maximum absolute
+#' difference, relative mean absolute difference, coefficient-of-variation
+#' ratio), four correlations (Pearson, Spearman, Kendall, distance
+#' correlation), five dissimilarities (Euclidean, Manhattan, Canberra,
+#' Bray-Curtis, Frobenius), five similarities (cosine, Jaccard, Dice,
+#' overlap, RV coefficient) and two pattern agreements (rank and sign
+#' agreement), with the two networks' metrics side by side and, on request,
+#' their centrality differences. It takes two `netobject`s,
+#' `cograph_network`s or square numeric matrices, or two members of a
+#' `netobject_group`. Both weight matrices are scaled with the same
+#' `scaling` before comparison, which decides how weights from different
+#' estimators are put on a common footing.
 #'
-#' Mirrors `tna::compare()` numerically. Inputs are converted to weight
-#' matrices and scaled before comparison; the choice of scaling determines
-#' how weights from different estimators are placed on a common footing.
+#' The measures describe how alike the two estimated networks are; they say
+#' nothing about whether a difference is larger than sampling variation
+#' would produce. For that, test the difference with [permutation()] (two
+#' transition networks) or with [nct()] on the two groups' observations
+#' (psychological networks).
+#' [compare_networks()] compares any number of networks with tidy tables
+#' and a `plot()` that draws one view per call.
 #'
-#' @param x A `netobject`, `cograph_network`, or numeric square matrix, or a
-#'   `netobject_group` whose members `i` and `j` are compared. For the
-#'   \code{print()} and \code{plot()} methods: an object of class
-#'   \code{net_comparison}.
-#' @param y A `netobject`, `cograph_network`, or numeric square matrix.
-#' @param scaling Scaling applied to both weight matrices before comparison.
-#'   One of:
+#' @param x The first network: a `netobject`, a `cograph_network` or a numeric
+#'   square matrix, or a `netobject_group` whose members `i` and `j` are
+#'   compared. A `tna` model or a `group_tna` (package tna) is first rebuilt as
+#'   a network from its own sequences (see [as_netobject()]). For the `print()`
+#'   and `plot()` methods: a `net_comparison` object.
+#' @param y The second network, in the same forms (not used for a
+#'   `netobject_group`). The two must hold the same nodes and have no missing
+#'   weights. Named inputs are aligned by node name, so the node order may
+#'   differ; different node sets, or missing, empty or duplicated names,
+#'   raise an error. A matrix without names is matched to the other input by
+#'   position and takes its node names; when neither input has names the
+#'   nodes are labelled `V1`, `V2`, ....
+#' @param scaling The scaling applied to each weight matrix before
+#'   comparison. Default `"none"`. One of:
 #'   \describe{
-#'     \item{`"none"`}{Identity (default).}
-#'     \item{`"minmax"`}{\eqn{(w - \min) / (\max - \min)}; maps to \eqn{[0, 1]}.}
-#'     \item{`"max"`}{\eqn{w / \max(|w|)}; preserves sign.}
-#'     \item{`"rank"`}{Min-max of average ranks; ordinal scaling.}
-#'     \item{`"zscore"`}{\eqn{(w - \bar w) / s_w}; standard score.}
-#'     \item{`"robust"`}{\eqn{(w - \mathrm{med}(w)) / \mathrm{mad}(w)};
-#'       Huber-style robust z-score, resists outliers.}
-#'     \item{`"log"`}{\eqn{\log(w)}; requires \eqn{w > 0}.}
-#'     \item{`"log1p"`}{\eqn{\log(1 + w)}; admits \eqn{w \ge 0}.}
-#'     \item{`"softmax"`}{Numerically stable softmax over the flattened
-#'       vector.}
-#'     \item{`"quantile"`}{Empirical CDF of the flattened vector.}
-#'     \item{`"frobenius"`}{Divide the matrix by its Frobenius norm
-#'       \eqn{\|W\|_F = \sqrt{\sum w_{ij}^2}}; matrix-level normalisation.}
-#'     \item{`"row"`}{Row-stochastic normalisation (each row's absolute
-#'       values sum to 1). Only meaningful for non-negative matrices; rows
-#'       summing to zero are left unchanged.}
+#'     \item{`"none"`}{The weights as they are.}
+#'     \item{`"minmax"`}{\eqn{(w - \min) / (\max - \min)}{(w - min) / (max - min)},
+#'       which maps them to \eqn{[0, 1]}{[0, 1]}; a constant matrix is left as it is.}
+#'     \item{`"max"`}{\eqn{w / \max|w|}{w / max(|w|)}, dividing by the
+#'       largest absolute weight, so signs are kept; a matrix of zeros is
+#'       left as it is.}
+#'     \item{`"rank"`}{Average ranks, mapped to \eqn{[0, 1]}{[0, 1]} by min-max; an
+#'       ordinal scaling. A constant matrix keeps its (equal) ranks.}
+#'     \item{`"zscore"`}{\eqn{(w - \bar w) / s_w}{(w - mean(w)) / sd(w)}, the
+#'       standard score; a
+#'       constant matrix is only centred.}
+#'     \item{`"robust"`}{\eqn{(w - \mathrm{med}(w)) / \mathrm{mad}(w)}{(w - median(w)) / mad(w)},
+#'       a standard score from the median and the median absolute deviation,
+#'       less affected by outliers; with a MAD of 0 the weights are only
+#'       centred.}
+#'     \item{`"log"`}{\eqn{\log(w)}{log(w)}; needs \eqn{w > 0}{w > 0}: a
+#'       weight at or below 0 raises an error of class
+#'       `nestimate_bad_input` (use `"log1p"` for networks with zeros).}
+#'     \item{`"log1p"`}{\eqn{\log(1 + w)}{log(1 + w)}; defined for
+#'       \eqn{w > -1}{w > -1}: a weight of -1 or below raises an error of
+#'       class `nestimate_bad_input`.}
+#'     \item{`"softmax"`}{A numerically stable softmax over all the cells.}
+#'     \item{`"quantile"`}{The empirical cumulative distribution of the
+#'       cells.}
+#'     \item{`"frobenius"`}{The matrix divided by its Frobenius norm
+#'       \eqn{\|W\|_F = \sqrt{\sum w_{ij}^2}}{||W||_F = sqrt(sum w_ij^2)}, a
+#'       matrix-level
+#'       normalisation.}
+#'     \item{`"row"`}{Each row divided by the sum of its absolute values, so
+#'       the rows sum to 1 for non-negative weights; rows summing to zero
+#'       are left unchanged.}
 #'   }
-#'   Scalings that produce negative weights (`zscore`, `robust`) are
-#'   compatible with `network = TRUE` because the side-by-side metrics use
-#'   Nestimate's base-R Floyd-Warshall, which handles negative weights.
-#' @param measures Character vector of centrality measures to compare. Empty
-#'   by default (no centrality block). Any built-in measure is valid:
-#'   \code{"OutStrength"}, \code{"InStrength"}, \code{"ClosenessIn"},
-#'   \code{"ClosenessOut"}, \code{"Closeness"}, \code{"Betweenness"},
-#'   \code{"BetweennessRSP"}, \code{"Diffusion"}, \code{"Clustering"},
-#'   \code{"InCloseness"}, \code{"OutCloseness"}. Unknown names are ignored
-#'   with a warning.
-#' @param network Logical. Include side-by-side network metrics from
-#'   `summary()`? Default `TRUE`.
-#' @param ... Ignored. In \code{plot.net_comparison()} and \code{print.net_comparison()}: Ignored.
-#' @return A `net_comparison` object: a named list with `matrices`,
-#'   `difference_matrix`, `edge_metrics`, `summary_metrics`, optionally
-#'   `network_metrics`, `centrality_differences`, `centrality_correlations`.
+#'   Scalings that produce negative weights (`"zscore"`, `"robust"`) work
+#'   with `network = TRUE`: the side-by-side distances are computed on the
+#'   absolute weights.
+#' @param measures Centrality measures to compare. Default `character(0)`
+#'   (none). Any built-in measure of [net_centrality()] can be named:
+#'   `"OutStrength"`, `"InStrength"`, `"ClosenessIn"`, `"ClosenessOut"`,
+#'   `"Closeness"`, `"Betweenness"`, `"BetweennessRSP"`, `"Diffusion"` and
+#'   `"Clustering"` (`"InCloseness"` and `"OutCloseness"` are accepted for
+#'   `"ClosenessIn"` and `"ClosenessOut"`). Unknown names are
+#'   dropped with a warning. The centralities are computed on the scaled
+#'   matrices as directed networks, without self-loops.
+#' @param network Whether to add the two networks' metrics side by side (the
+#'   metrics [summary()] reports for a `netobject`). Default `TRUE`.
+#' @param ... Not used.
+#' @return A `net_comparison` object. Print it for the agreement measures,
+#'   the side-by-side network metrics and the centrality correlations;
+#'   `plot()` draws the edge-weight scatter or another view (see `type`).
+#'   The object is a list with:
+#'   \describe{
+#'     \item{matrices}{The two scaled weight matrices, `x` and `y`, aligned
+#'       by node.}
+#'     \item{difference_matrix}{The scaled `x` minus the scaled `y`.}
+#'     \item{edge_metrics}{A data frame with one row per cell (`source`,
+#'       `target`, self-loops included): the two weights and their raw,
+#'       absolute, squared, relative and rank differences, percentile
+#'       difference, ratio (`similarity_strength_index`), relative change
+#'       (`difference_index`), log ratio of 1 + weight
+#'       (`logarithmic_ratio`, `NA` where a weight is -1 or below),
+#'       standardised weights and their ratio. A ratio is `NA` where its
+#'       denominator is zero, and the standardised weights are `NA` when a
+#'       matrix is constant.}
+#'     \item{summary_metrics}{A data frame of the 22 agreement measures, with
+#'       columns `category`, `metric` and `value`.}
+#'     \item{network_metrics}{When `network = TRUE`: a data frame with
+#'       columns `metric`, `x` and `y`, one row per network metric.}
+#'     \item{centrality_differences, centrality_correlations}{When
+#'       `measures` is not empty (empty data frames when none of its names
+#'       is valid): one row per node and measure
+#'       (`state`, `centrality`, `x`, `y`, `difference`), and one row per
+#'       measure with the correlation of the two networks' values.}
+#'   }
+#'   `print()` returns its input invisibly.
+#'   `plot()` returns a ggplot; with `type = "all"`, it draws the 2 x 2
+#'   grid and returns it invisibly as a gtable, or with `combined = FALSE`
+#'   returns the four ggplots invisibly as a named list.
+#' @details
+#' The measures, scalings and edge metrics mirror `tna::compare()` (tna
+#' 1.5.4 and later) numerically. The distance correlation is that of
+#' Szekely, Rizzo and Bakirov (2007), `NA` when one network is constant, and
+#' the RV coefficient that of Robert and Escoufier (1976). A network's own
+#' `directed` flag decides how its network metrics are computed; a plain
+#' matrix has none, nor has a `cograph_network` without a `directed` field,
+#' so an asymmetric one is read as directed and a
+#' symmetric one as undirected, after its rows and columns are matched to
+#' the other network's nodes by name. A tna model is read by the `directed`
+#' flag of the network it is rebuilt into.
+#' @references
+#' Szekely, G. J., Rizzo, M. L., & Bakirov, N. K. (2007). Measuring and
+#' testing dependence by correlation of distances. \emph{The Annals of
+#' Statistics}, 35(6), 2769--2794. \doi{10.1214/009053607000000505}
+#'
+#' Robert, P., & Escoufier, Y. (1976). A unifying tool for linear
+#' multivariate statistical methods: The RV-coefficient. \emph{Journal of
+#' the Royal Statistical Society, Series C (Applied Statistics)}, 25(3),
+#' 257--265. \doi{10.2307/2347233}
 #' @examples
 #' nets <- build_network(group_regulation_long, method = "relative",
 #'                       actor = "Actor", action = "Action", time = "Time",
@@ -76,9 +156,23 @@ compare_model <- function(x, ...) UseMethod("compare_model")
 
 #' @rdname compare_model
 #' @export
+compare_model.default <- function(x, ...) {
+  # a tna model, a group_tna or a bare cograph_network: convert, dispatch again
+  if (.is_foreign_network(x)) {
+    return(compare_model(.native_network(x, "compare_model()"), ...))
+  }
+  stop(errorCondition(
+    paste0("`compare_model()` expects a netobject, cograph_network, ",
+           "netobject_group or numeric matrix. Got: ",
+           paste(class(x), collapse = ", "), "."),
+    class = "nestimate_bad_input", call = NULL))
+}
+
+#' @rdname compare_model
+#' @export
 compare_model.netobject <- function(x, y, scaling = "none", measures = character(0),
                               network = TRUE, ...) {
-  .compare_impl(.weights_of(x), .weights_of(y), scaling, measures, network)
+  .compare_pair(x, y, scaling, measures, network)
 }
 
 #' @rdname compare_model
@@ -86,42 +180,61 @@ compare_model.netobject <- function(x, y, scaling = "none", measures = character
 compare_model.cograph_network <- function(x, y, scaling = "none",
                                     measures = character(0), network = TRUE,
                                     ...) {
-  .compare_impl(.weights_of(x), .weights_of(y), scaling, measures, network)
+  .compare_pair(x, y, scaling, measures, network)
 }
 
 #' @rdname compare_model
 #' @export
 compare_model.matrix <- function(x, y, scaling = "none", measures = character(0),
                            network = TRUE, ...) {
-  .compare_impl(.weights_of(x), .weights_of(y), scaling, measures, network)
+  .compare_pair(x, y, scaling, measures, network)
 }
 
 #' @rdname compare_model
-#' @section Methods:
-#' * \code{compare_model.netobject_group()}: Selects two members of a `netobject_group` (by index or name) and dispatches to `compare_model.netobject()`. See also \code{\link{compare_networks}}, the N-way successor with tidy tables and a \code{plot()} that draws one view per call.
-#' * \code{plot.net_comparison()}: Visualises a `net_comparison` object. Currently supports the edge-weight scatterplot (default), with the diagonal reference (perfect agreement) and the OLS regression line annotated by Pearson, Spearman, and Kendall correlations.
-#' @param i,j For a `netobject_group`: index or name of the two member
-#'   networks to compare. Defaults `1L` and `2L`.
+#' @param i,j For a `netobject_group`: the two members to compare, by index
+#'   or name. Defaults `1` and `2`; the two must differ, and a member that
+#'   does not exist raises an error.
 #' @export
 compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
                                     measures = character(0), network = TRUE,
                                     ...) {
-  stopifnot(inherits(x, "netobject_group"))
+  .assert("`x` must be a netobject_group" = inherits(x, "netobject_group"))
   if (is.character(i)) i <- match(i, names(x))
   if (is.character(j)) j <- match(j, names(x))
-  stopifnot(!is.na(i), !is.na(j), i >= 1L, i <= length(x),
-            j >= 1L, j <= length(x), i != j)
+  .assert(
+    "`i` and `j` must each be the name or index of one network of the group" =
+      length(i) == 1L && length(j) == 1L && !is.na(i) && !is.na(j) &&
+        i >= 1L && i <= length(x) && j >= 1L && j <= length(x),
+    "`i` and `j` must name two different networks" = i != j)
   compare_model(x[[i]], x[[j]], scaling = scaling, measures = measures,
           network = network, ...)
 }
 
 
+# match.arg() whose error carries class `nestimate_bad_input` and names the
+# argument; match.arg()'s own wording ("should be one of") is kept.
+#' @noRd
+.compare_match_arg <- function(arg, choices, name) {
+  tryCatch(
+    match.arg(arg, choices),
+    error = function(e) {
+      stop(errorCondition(
+        sprintf("`%s` should be one of %s.", name,
+                paste0("\"", choices, "\"", collapse = ", ")),
+        class = "nestimate_bad_input", call = NULL))
+    })
+}
+
+
 # ---- Internal: extract weight matrix ----
 
-.weights_of <- function(z) {
+# `fn` is the calling verb, named in the error for an unsupported object.
+.weights_of <- function(z, label_unnamed = TRUE, fn = "compare_model") {
+  z <- .tna_input(z, paste0(fn, "()"))
   if (is.matrix(z)) {
-    stopifnot(nrow(z) == ncol(z), is.numeric(z))
-    if (is.null(rownames(z)) || is.null(colnames(z))) {
+    .assert("A weight matrix must be square" = nrow(z) == ncol(z),
+            "A weight matrix must be numeric" = is.numeric(z))
+    if (label_unnamed && (is.null(rownames(z)) || is.null(colnames(z)))) {
       labs <- paste0("V", seq_len(nrow(z)))
       rownames(z) <- colnames(z) <- labs
     }
@@ -130,19 +243,131 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
   if (inherits(z, "netobject") || inherits(z, "cograph_network")) {
     return(z$weights)
   }
-  stop("`compare_model()` expects a netobject, cograph_network, or numeric matrix.",
-       call. = FALSE)
+  stop(errorCondition(
+    sprintf("`%s()` expects a netobject, cograph_network, or numeric matrix.",
+            fn),
+    class = "nestimate_bad_input", call = NULL))
+}
+
+
+# Convert both compared inputs first (a tna model, a group_tna member or a
+# bare cograph_network becomes a netobject) and read each one's own
+# `directed` flag: TRUE/FALSE for a network, NA for a plain matrix, which has
+# none. Reading the flag off the unconverted input lost a tna model's
+# direction (it keeps no `$directed`). A bare cograph_network without a
+# `directed` field declares no direction either: the conversion fills one in
+# (TRUE), so its flag is NA, as for a matrix, and its symmetry decides.
+#' @noRd
+.compare_inputs <- function(x, y, fn = "compare_model") {
+  what <- paste0(fn, "()")
+  inputs <- list(x, y)
+  conv <- lapply(inputs, function(z) .native_network(z, what))
+  undeclared <- vapply(inputs, function(z) {
+    inherits(z, "cograph_network") && !inherits(z, "netobject") &&
+      is.null(z$directed)
+  }, logical(1L))
+  flags <- vapply(conv, function(z) {
+    flag <- if (!is.matrix(z)) z$directed
+    if (isTRUE(flag) || isFALSE(flag)) flag else NA
+  }, logical(1L))
+  flags[undeclared] <- NA
+  list(x = conv[[1L]], y = conv[[2L]], flags = flags)
+}
+
+
+# Direction of each of two compared networks, decided after conversion
+# (.compare_inputs()) and node alignment. A network's own flag decides:
+# symmetry alone would read a directed network with reciprocal arcs as
+# undirected. A plain matrix (flag NA) is directed when its ALIGNED weights
+# are asymmetric; read before alignment, a symmetric matrix whose columns
+# come in another order looks directed. Shared by compare_model() (one
+# direction per side) and subtract_networks() (directed when either is).
+#' @noRd
+.resolve_directed <- function(flags, wx, wy) {
+  symmetric <- c(isSymmetric(unname(wx)), isSymmetric(unname(wy)))
+  ifelse(is.na(flags), !symmetric, flags)
+}
+
+
+# compare_model() for two inputs of any supported kind.
+#' @noRd
+.compare_pair <- function(x, y, scaling, measures, network) {
+  inputs <- .compare_inputs(x, y)
+  .compare_impl(.weights_of(inputs$x, label_unnamed = FALSE),
+                .weights_of(inputs$y, label_unnamed = FALSE),
+                scaling, measures, network, flags = inputs$flags)
+}
+
+
+# Align independently labelled matrix axes before comparing their cells.
+# Fully unnamed matrices are matched by position to the other input.
+#' @noRd
+.compare_align_nodes <- function(x, y) {
+  normalize_names <- function(mat) {
+    rn <- rownames(mat)
+    cn <- colnames(mat)
+    if (is.null(rn) && is.null(cn)) return(mat)
+    labels <- list(rn, cn)
+    invalid <- vapply(labels, function(nms) {
+      !is.null(nms) && (anyNA(nms) || any(!nzchar(nms)) || anyDuplicated(nms) > 0L)
+    }, logical(1L))
+    if (any(invalid)) {
+      stop(errorCondition(
+        "Network node names must be non-missing, non-empty and unique.",
+        class = "nestimate_bad_input", call = NULL))
+    }
+    rn <- rn %||% cn
+    cn <- cn %||% rn
+    if (!setequal(rn, cn)) {
+      stop(errorCondition(
+        "Each network's rows and columns must name the same nodes.",
+        class = "nestimate_bad_input", call = NULL))
+    }
+    dimnames(mat) <- list(rn, cn)
+    mat[, rn, drop = FALSE]
+  }
+  x <- normalize_names(x)
+  y <- normalize_names(y)
+  xn <- rownames(x)
+  yn <- rownames(y)
+  if (!is.null(xn) && !is.null(yn)) {
+    if (!setequal(xn, yn)) {
+      stop(errorCondition(
+        "Compared networks must contain the same nodes.",
+        class = "nestimate_bad_input", call = NULL))
+    }
+    y <- y[xn, xn, drop = FALSE]
+  } else {
+    nodes <- xn %||% yn %||% paste0("V", seq_len(nrow(x)))
+    dimnames(x) <- dimnames(y) <- list(nodes, nodes)
+  }
+  list(x = x, y = y)
 }
 
 
 # ---- Internal: the comparison machinery ----
 
-.compare_impl <- function(x, y, scaling, measures, network) {
-  stopifnot(identical(dim(x), dim(y)))
-  stopifnot(!anyNA(x), !anyNA(y))
+.compare_impl <- function(x, y, scaling, measures, network, flags) {
+  .assert("x and y must have the same number of nodes" =
+            identical(dim(x), dim(y)))
+  .assert("x and y must not contain missing weights" =
+            !anyNA(x) && !anyNA(y))
+  aligned <- .compare_align_nodes(x, y)
+  x <- aligned$x
+  y <- aligned$y
+  directed <- .resolve_directed(flags, x, y)
   n <- nrow(x)
 
-  scaling <- match.arg(scaling, .compare_scaling_names())
+  scaling <- .compare_match_arg(scaling, .compare_scaling_names(), "scaling")
+  # log1p() is NaN below -1 and -Inf at -1; either made the similarity
+  # metrics fail later with an unrelated base error.
+  if (scaling == "log1p" && (any(x <= -1) || any(y <= -1))) {
+    stop(errorCondition(
+      sprintf(paste0("`scaling = \"log1p\"` needs every weight above -1; ",
+                     "the networks have %d weight(s) at or below -1."),
+              sum(x <= -1) + sum(y <= -1)),
+      class = "nestimate_bad_input", call = NULL))
+  }
   x_scaled <- .apply_compare_scaling(x, scaling)
   y_scaled <- .apply_compare_scaling(y, scaling)
   d <- x_scaled - y_scaled
@@ -162,18 +387,25 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
   edges$raw_difference <- as.vector(d)
   edges$absolute_difference <- abs_diff
   edges$squared_difference <- abs_diff^2
-  edges$relative_difference <- abs_diff / (x_vec + y_vec)
-  edges$similarity_strength_index <- x_vec / y_vec
-  edges$difference_index <- (x_vec - y_vec) / y_vec
+  edges$relative_difference <- .cm_ratio(abs_diff, x_vec + y_vec)
+  edges$similarity_strength_index <- .cm_ratio(x_vec, y_vec)
+  edges$difference_index <- .cm_ratio(x_vec - y_vec, y_vec)
   edges$rank_difference <- abs(rank(x_vec, na.last = "keep") -
                                rank(y_vec, na.last = "keep"))
   edges$percentile_difference <- abs(stats::ecdf(x_vec)(x_vec) -
                                      stats::ecdf(y_vec)(y_vec))
-  edges$logarithmic_ratio <- log1p(x_vec) - log1p(y_vec)
-  edges$standardized_weight_x <- (x_vec - mean(x_scaled)) / stats::sd(x_scaled)
-  edges$standardized_weight_y <- (y_vec - mean(y_scaled)) / stats::sd(y_scaled)
+  # log1p() is undefined at or below -1 (possible after zscore/robust
+  # scaling or with negative weights): NA there, not NaN and a warning
+  in_domain <- x_vec > -1 & y_vec > -1
+  edges$logarithmic_ratio <- NA_real_
+  edges$logarithmic_ratio[in_domain] <- log1p(x_vec[in_domain]) -
+    log1p(y_vec[in_domain])
+  edges$standardized_weight_x <- .cm_ratio(x_vec - mean(x_scaled),
+                                           stats::sd(x_scaled))
+  edges$standardized_weight_y <- .cm_ratio(y_vec - mean(y_scaled),
+                                           stats::sd(y_scaled))
   edges$standardized_score_inflation <-
-    edges$standardized_weight_x / edges$standardized_weight_y
+    .cm_ratio(edges$standardized_weight_x, edges$standardized_weight_y)
 
   # Single source of truth: the worker computes all 22 metrics; this block
   # just adds category labels and pretty names for the data.frame view.
@@ -213,10 +445,8 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
   )
 
   if (network) {
-    sx <- .summary_metrics_from_weights(x_scaled,
-                                        directed = !isSymmetric(x_scaled))
-    sy <- .summary_metrics_from_weights(y_scaled,
-                                        directed = !isSymmetric(y_scaled))
+    sx <- .summary_metrics_from_weights(x_scaled, directed = directed[[1L]])
+    sy <- .summary_metrics_from_weights(y_scaled, directed = directed[[2L]])
     out$network_metrics <- data.frame(metric = sx$metric,
                                       x = sx$value,
                                       y = sy$value,
@@ -257,14 +487,25 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
     fro <- sqrt(sum(W^2))
     return(if (fro == 0) W else W / fro)
   }
+  if (scaling == "log" && any(W <= 0)) {
+    stop(errorCondition(
+      sprintf(paste0("`scaling = \"log\"` needs every weight above 0; ",
+                     "this matrix has %d weight(s) at or below 0. ",
+                     "Use `scaling = \"log1p\"` for networks with zero ",
+                     "weights."), sum(W <= 0)),
+      class = "nestimate_bad_input", call = NULL))
+  }
   vec_fn <- switch(scaling,
     none     = identity,
     minmax   = function(w) {
       rng <- range(w)
       if (diff(rng) == 0) w else (w - rng[1L]) / diff(rng)
     },
+    # Divide by the largest absolute weight so signs are kept. Equals
+    # tna::compare()'s w / max(w) for non-negative weights (tna's domain);
+    # w / max(w) flips every sign of an all-negative matrix.
     max      = function(w) {
-      m <- max(w, na.rm = TRUE)
+      m <- max(abs(w))
       if (m == 0) w else w / m
     },
     rank     = function(w) {
@@ -286,7 +527,8 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
       mx <- max(w); e <- exp(w - mx); e / sum(e)
     },
     quantile = function(w) stats::ecdf(w)(w),
-    stop("Unknown scaling: ", scaling, call. = FALSE)
+    stop(errorCondition(paste0("Unknown scaling: ", scaling),
+                        class = "nestimate_bad_input", call = NULL))
   )
   out <- W
   out[] <- vec_fn(as.vector(W))
@@ -318,13 +560,15 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
 
   has_matrix <- is.matrix(x) && is.matrix(y)
   if (has_matrix) {
-    stopifnot(identical(dim(x), dim(y)))
+    .assert("x and y must have the same dimensions" =
+              identical(dim(x), dim(y)))
     x_mat <- x; y_mat <- y
     x_vec <- as.vector(x); y_vec <- as.vector(y)
     n <- nrow(x_mat)
   } else {
     x_vec <- as.numeric(x); y_vec <- as.numeric(y)
-    stopifnot(length(x_vec) == length(y_vec))
+    .assert("x and y must have the same length" =
+              length(x_vec) == length(y_vec))
     n <- length(x_vec)
   }
 
@@ -333,10 +577,18 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
   needs_abs_xy <- any(metrics %in% c("canberra", "bray_curtis",
                                      "jaccard", "dice", "overlap"))
   if (needs_abs_xy) {
-    abs_x <- abs(x_vec); abs_y <- abs(y_vec); pos <- abs_x > 0 & abs_y > 0
+    abs_x <- abs(x_vec); abs_y <- abs(y_vec)
+    # Canberra: an edge absent from both networks is 0 / 0 and contributes
+    # nothing; an edge present in only one contributes |w| / |w| = 1.
+    pos <- abs_x + abs_y > 0
   }
   needs_sd <- any(metrics %in% c("pearson", "spearman", "kendall", "cv_ratio"))
-  if (needs_sd) { sd_x <- stats::sd(x_vec); sd_y <- stats::sd(y_vec) }
+  if (needs_sd) {
+    sd_x <- stats::sd(x_vec); sd_y <- stats::sd(y_vec)
+    # sd() of a single value (a one-state network) is NA: the spread is
+    # undefined, so are the measures built on it.
+    spread <- isTRUE(sd_x > 0) && isTRUE(sd_y > 0)
+  }
 
   # Compute requested metrics on demand. Each branch only fires if asked.
   one <- function(m) switch(m,
@@ -350,15 +602,16 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
     },
     cv_ratio        = {
       mx <- mean(x_vec); my <- mean(y_vec)
-      if (mx == 0 || sd_y == 0) NA_real_ else sd_x * my / (mx * sd_y)
+      if (mx == 0 || !isTRUE(sd_y > 0)) NA_real_
+      else sd_x * my / (mx * sd_y)
     },
-    pearson         = if (sd_x == 0 || sd_y == 0) NA_real_
+    pearson         = if (!spread) NA_real_
                       else stats::cor(x_vec, y_vec, method = "pearson",
                                       use = "complete.obs"),
-    spearman        = if (sd_x == 0 || sd_y == 0) NA_real_
+    spearman        = if (!spread) NA_real_
                       else stats::cor(x_vec, y_vec, method = "spearman",
                                       use = "complete.obs"),
-    kendall         = if (sd_x == 0 || sd_y == 0) NA_real_
+    kendall         = if (!spread) NA_real_
                       else stats::cor(x_vec, y_vec, method = "kendall",
                                       use = "complete.obs"),
     distance_cor    = .distance_correlation(x_vec, y_vec),
@@ -389,7 +642,7 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
     },
     rv              = if (has_matrix) .rv_coefficient(x_mat, y_mat)
                       else NA_real_,
-    rank_agreement  = if (has_matrix)
+    rank_agreement  = if (has_matrix && nrow(x_mat) > 1L)
                         mean(sign(diff(x_mat)) == sign(diff(y_mat)))
                       else NA_real_,
     sign_agreement  = mean(sign(x_vec) == sign(y_vec))
@@ -403,7 +656,11 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
 
 # ---- Helpers ----
 
-# Distance correlation per Szekely et al. (2007).
+# Distance correlation per Szekely, Rizzo & Bakirov (2007): the square root
+# of the squared distance covariance over the geometric mean of the squared
+# distance variances. NA when either distance variance is zero (a constant
+# vector), like the Pearson branch above. Until 1.0.5 the squared value was
+# returned.
 .distance_correlation <- function(x, y) {
   dist_x <- as.matrix(stats::dist(x, diag = TRUE, upper = TRUE))
   dist_y <- as.matrix(stats::dist(y, diag = TRUE, upper = TRUE))
@@ -418,7 +675,9 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
   v_xy <- n^-2 * sum(xx * yy)
   v_x  <- n^-2 * sum(xx^2)
   v_y  <- n^-2 * sum(yy^2)
-  v_xy / sqrt(v_x * v_y)
+  if (!isTRUE(v_x * v_y > 0)) return(NA_real_)
+  # v_xy is non-negative in exact arithmetic; clamp rounding noise below zero
+  sqrt(max(v_xy, 0) / sqrt(v_x * v_y))
 }
 
 # RV coefficient per Robert & Escoufier (1976).
@@ -427,8 +686,11 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
   y <- scale(y, scale = FALSE)
   xx <- tcrossprod(x)
   yy <- tcrossprod(y)
-  sum(diag(xx %*% yy)) /
-    sqrt(sum(diag(xx %*% xx)) * sum(diag(yy %*% yy)))
+  denominator <- sqrt(sum(diag(xx %*% xx)) * sum(diag(yy %*% yy)))
+  # A matrix with constant columns (one node) has no centred variation: RV
+  # is undefined, NA rather than 0 / 0.
+  if (!isTRUE(denominator > 0)) return(NA_real_)
+  sum(diag(xx %*% yy)) / denominator
 }
 
 .compare_centralities <- function(x, y, measures) {
@@ -478,10 +740,20 @@ compare_model.netobject_group <- function(x, i = 1L, j = 2L, scaling = "none",
 # ---- print method ----
 
 #' @rdname compare_model
-#' @return In \code{print.net_comparison()}: \code{x}, invisibly.
-#' @param type Character. One of `"scatter"` (default - edge-weight scatter with OLS fit and correlation overlay), `"heatmap"` (n by n grid of x - y differences using the diverging palette), `"diff_hist"` (histogram of |x - y| absolute differences with rug + density), `"weight_dist"` (overlaid distributions of |x| and |y| edge weights), or `"all"` (2 by 2 grid of all four panels; requires the gridExtra package).
-#' @param combined When `type = "all"` and `combined = TRUE` (default), the four panels are stitched into a 2x2 gtable. When `FALSE`, returns a named list of the four ggplots so each can be printed, saved, or re-laid-out independently. Ignored for other `type` values.
-#' @return In \code{plot.net_comparison()}: A `ggplot` object; for `type = "all"` with `combined = TRUE` a `gtable` arranged 2 by 2; for `type = "all"` with `combined = FALSE` a named list of four ggplots.
+#' @param type For `plot()`: the view. `"scatter"` (default) plots each
+#'   cell's weight in `y` against its weight in `x`, with the line of
+#'   perfect agreement (dashed), an OLS fit with its 95% band and the
+#'   Pearson, Spearman and Kendall correlations. `"heatmap"` draws the
+#'   difference matrix `x - y` on the diverging palette: blue where `x` is
+#'   larger, red where `y` is larger, white where they agree. `"diff_hist"`
+#'   is a histogram of the absolute differences `|x - y|`, with a density
+#'   curve, a rug of the cells and lines at the mean and median.
+#'   `"weight_dist"` overlays the distributions of `|x|` and `|y|`. `"all"`
+#'   draws these four views in a 2 x 2 grid.
+#' @param combined For `plot()` with `type = "all"`: `TRUE` (default)
+#'   arranges the four views into one 2 x 2 gtable, which needs the
+#'   gridExtra package; `FALSE` returns them as a named list of ggplots, to
+#'   print, save or lay out separately. Ignored for the other views.
 #' @export
 print.net_comparison <- function(x, ...) {
   cat("Network comparison\n")
@@ -499,7 +771,9 @@ print.net_comparison <- function(x, ...) {
     nm$y <- .format_metric_values(nm$metric, nm$y)
     print.data.frame(nm, row.names = FALSE)
   }
-  if (!is.null(x$centrality_correlations)) {
+  # No block when every requested measure was unknown (an empty table).
+  if (!is.null(x$centrality_correlations) &&
+      nrow(x$centrality_correlations) > 0L) {
     cat("\nCentrality correlations:\n")
     cc <- x$centrality_correlations
     cc$correlation <- vapply(cc$correlation,
@@ -521,11 +795,14 @@ plot.net_comparison <- function(x,
                                          "all"),
                                 combined = TRUE,
                                 ...) {
-  type <- match.arg(type)
-  stopifnot(is.logical(combined), length(combined) == 1L)
-  if (!requireNamespace("ggplot2", quietly = TRUE)) {
-    stop("ggplot2 is required for plot.net_comparison().", call. = FALSE)
-  }
+  type <- .compare_match_arg(
+    type, c("scatter", "heatmap", "diff_hist", "weight_dist", "all"), "type")
+  .assert("`combined` must be TRUE or FALSE" =
+            is.logical(combined) && length(combined) == 1L && !is.na(combined))
+  if (!requireNamespace("ggplot2", quietly = TRUE)) { # nocov start
+    stop(errorCondition("ggplot2 is required for plot.net_comparison().",
+                        class = "nestimate_missing_package", call = NULL))
+  } # nocov end
   switch(type,
     scatter     = .plot_comparison_scatter(x),
     heatmap     = .plot_comparison_heatmap(x),
@@ -555,8 +832,9 @@ plot.net_comparison <- function(x,
   )
   if (!combined) return(invisible(panels))
   if (!requireNamespace("gridExtra", quietly = TRUE)) {
-    stop("type = 'all' with combined = TRUE requires the gridExtra package.",
-         call. = FALSE)
+    stop(errorCondition( # nocov start
+      "type = 'all' with combined = TRUE requires the gridExtra package.",
+      class = "nestimate_missing_package", call = NULL)) # nocov end
   }
   combined_grob <- gridExtra::arrangeGrob(panels$scatter, panels$heatmap,
                                           panels$diff_hist, panels$weight_dist,
@@ -633,7 +911,7 @@ plot.net_comparison <- function(x,
                                   name = "x - y") +
     ggplot2::labs(x = "to", y = "from",
                   title = "Difference matrix (x - y)",
-                  subtitle = "Red: x > y. Blue: y > x. White: agreement.") +
+                  subtitle = "Blue: x > y. Red: y > x. White: agreement.") +
     ggplot2::theme_minimal(base_size = 12) +
     ggplot2::theme(panel.grid = ggplot2::element_blank(),
                    axis.text.x = ggplot2::element_text(angle = 45,
@@ -723,4 +1001,14 @@ plot.net_comparison <- function(x,
     ggplot2::labs(x = x_lab, y = "density",
                   title = title, subtitle = subtitle) +
     ggplot2::theme_minimal(base_size = 12)
+}
+
+# num / den, NA where the denominator is zero or either side is missing:
+# an undefined ratio is reported as missing, never as NaN or Inf.
+.cm_ratio <- function(num, den) {
+  den <- rep_len(den, length(num))
+  out <- rep(NA_real_, length(num))
+  ok <- !is.na(num) & !is.na(den) & den != 0
+  out[ok] <- num[ok] / den[ok]
+  out
 }

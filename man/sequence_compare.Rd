@@ -5,7 +5,7 @@
 \alias{print.net_sequence_comparison}
 \alias{summary.net_sequence_comparison}
 \alias{plot.net_sequence_comparison}
-\title{Compare Subsequence Patterns Between Groups}
+\title{Compare subsequence patterns between groups}
 \usage{
 sequence_compare(
   x,
@@ -14,12 +14,13 @@ sequence_compare(
   min_freq = 5L,
   test = c("permutation", "chisq", "none"),
   iter = 1000L,
-  adjust = "fdr"
+  adjust = "fdr",
+  actor = NULL
 )
 
-\method{print}{net_sequence_comparison}(x, ...)
+\method{print}{net_sequence_comparison}(x, n = 10L, digits = 2L, ...)
 
-\method{summary}{net_sequence_comparison}(object, ...)
+\method{summary}{net_sequence_comparison}(object, format = c("wide", "long"), ...)
 
 \method{plot}{net_sequence_comparison}(
   x,
@@ -32,114 +33,254 @@ sequence_compare(
 )
 }
 \arguments{
-\item{x}{A \code{netobject_group} (from grouped \code{build_network}),
-a \code{netobject} (requires \code{group}), or a wide-format
-\code{data.frame} (requires \code{group}). For the \code{print()} and \code{plot()} methods: an object of class \code{net_sequence_comparison}.}
+\item{x}{The sequences:
+\itemize{
+\item a \code{netobject_group}, from \code{\link[=build_network]{build_network()}} with \code{group} or from a clustering, whose groups are compared;
+\item a \code{netobject}, \code{tna} model or \code{cograph_network} built from sequences;
+\item a wide data frame with numbered position columns, as in \code{\link[=build_network]{build_network()}}, or a character matrix, one row per sequence;
+\item a \code{group_tna}, read as the group of networks it converts to (see \code{\link[=as_netobject]{as_netobject()}}).
+}
 
-\item{group}{Character or vector. Column name or vector of group labels.
-Not needed for \code{netobject_group}.}
+Every input except a \code{netobject_group} needs \code{group}. One-hot data, association networks and data frames with extra columns raise \code{nestimate_bad_input}. With \code{actor}, a tna model must keep its metadata, as one built with \code{tna::prepare_data()} does. For \code{print()} and \code{plot()}: a \code{sequence_compare()} result.}
 
-\item{sub}{Integer vector. Pattern lengths to analyze. Default: \code{3:5}.}
+\item{group}{The group of each sequence: the name of a column of a data
+frame or matrix \code{x} (that column is then not read as a position), or a
+vector with one label per sequence. Ignored for a \code{netobject_group};
+required otherwise. At least two groups are needed. Sequences with a
+missing group are left out of the counts with a warning of class
+\code{nestimate_missing_group}. Default \code{NULL}.}
 
-\item{min_freq}{Integer. Minimum frequency in each group for a pattern
-to be included: a pattern is kept only when its count reaches this
-threshold in \emph{every} group. Default: 5.}
+\item{sub}{The pattern lengths to count, positive whole numbers.
+Lengths longer than the sequences are dropped, and an error is raised
+when none remains. Default \code{3:5}.}
 
-\item{test}{Character. Inference method: one of \code{"permutation"}
-(default), \code{"chisq"}, or \code{"none"}. See Details.}
+\item{min_freq}{The smallest count a pattern must reach in every group
+to be kept, a positive whole number; when no pattern of any length
+reaches it, an error is raised. Default \code{5}.}
 
-\item{iter}{Integer. Permutation iterations. Only used when
-\code{test = "permutation"}. Default: 1000.}
+\item{test}{The inference: \code{"permutation"} (default), \code{"chisq"} or
+\code{"none"}; see \emph{Details}.}
 
-\item{adjust}{Character. P-value correction method (see
-\code{\link[stats]{p.adjust}}). Default: \code{"fdr"}.}
+\item{iter}{The number of permutations for \code{test = "permutation"}, a
+positive whole number; ignored otherwise. With \code{iter = 1} the effect size is undefined, and a warning says so. Default \code{1000}.}
 
-\item{...}{In \code{plot.net_sequence_comparison()}, \code{print.net_sequence_comparison()} and \code{summary.net_sequence_comparison()}: Additional arguments (ignored).}
+\item{adjust}{The p-value adjustment, any method of \code{\link[stats:p.adjust]{stats::p.adjust()}}
+(\code{"holm"}, \code{"hochberg"}, \code{"hommel"}, \code{"bonferroni"}, \code{"BH"}, \code{"BY"},
+\code{"fdr"} or \code{"none"}). Default \code{"fdr"} (Benjamini-Hochberg).}
 
-\item{object}{For the \code{summary()} method: an object of class \code{net_sequence_comparison}.}
+\item{actor}{The column identifying the actor each sequence belongs to,
+or several columns for nested levels, outermost first
+(\code{c("Group", "Student")}); see \emph{Nested data and actor}. With several
+levels, labels are shuffled at the level where they are assigned,
+within the units above it, and \code{n_actors} counts the innermost level.
+For a \code{netobject_group}, \code{netobject} or \code{tna} model the columns are
+looked up in the network's \verb{$metadata} (for example the \code{Group} column
+kept by \code{\link[=build_network]{build_network()}} when students are nested in teams); for a
+data frame or matrix \code{x}, they are columns of \code{x}, which are then not
+read as positions. Only used with \code{test = "permutation"}; with
+\code{"chisq"} or \code{"none"} it is ignored with a warning of class
+\code{nestimate_ignored_argument}. Duplicated, missing or empty names, and
+levels that are not nested outermost first (a level that adds no units
+below the one before it), raise an error of class
+\code{nestimate_bad_actor}; a column that is absent or has missing values,
+\code{nestimate_actor_missing}; a column that does not give one id per
+sequence, \code{nestimate_actor_misaligned}. Default \code{NULL}: every sequence
+is shuffled on its own.}
 
-\item{top_n}{Integer. Show top N patterns. Default: 10.}
+\item{n}{For \code{print()}: the number of patterns shown, the first ones of
+the pattern table. Default \code{10}.}
 
-\item{style}{Character. \code{"auto"} (default) draws the back-to-back pyramid for exactly 2 groups and the heatmap for any other number; \code{"pyramid"} and \code{"heatmap"} force a specific style.}
+\item{digits}{For \code{print()}: the decimals of the counts' shares,
+residuals and effect sizes. Default \code{2}; p-values show 3 significant
+digits.}
 
-\item{sort}{Character. \code{"statistic"} (default) ranks patterns by test statistic or residual magnitude. \code{"frequency"} ranks by total occurrence count across all groups.}
+\item{...}{Not used.}
 
-\item{alpha}{Numeric. Significance threshold for p-value display in the pyramid: patterns with \code{p_value < alpha} are starred and drawn in bold dark text, the rest stay plain grey. Default: 0.05.}
+\item{object}{For the \code{summary()} method: a \code{net_sequence_comparison}.}
 
-\item{show_residuals}{Logical. If \code{TRUE}, print the standardized residual value inside each pyramid bar. Default: \code{FALSE}. Ignored for the heatmap (which always shows residuals).}
+\item{format}{For \code{summary()}: \code{"wide"} (default), the pattern table,
+one row per pattern with a \code{freq_}, \code{prop_} and \code{resid_} column per
+group; \code{"long"}, one row per pattern and group, with columns \code{pattern},
+\code{length}, \code{group}, \code{count}, \code{proportion}, \code{residual} and the pattern's
+\code{effect_size} (or \code{statistic}) and \code{p_value}.}
+
+\item{top_n}{For \code{plot()}: the number of patterns drawn, the first ones
+after ranking by \code{sort}. Default \code{10}.}
+
+\item{style}{For \code{plot()}: \code{"auto"} (default) draws the back-to-back
+pyramid for exactly 2 groups and the heatmap for any other number;
+\code{"pyramid"} and \code{"heatmap"} force one. \code{"pyramid"} with other than 2
+groups raises an error.}
+
+\item{sort}{For \code{plot()}: how to pick and order the patterns.
+\code{"statistic"} (default) ranks them by the absolute effect size after a
+permutation test, by the chi-square statistic after a chi-square test,
+and by the largest absolute residual without a test. \code{"frequency"}
+ranks them by their total count across the groups.}
+
+\item{alpha}{For the pyramid: the significance level for the p-value
+labels. Patterns with \code{p_value < alpha} are starred and drawn in bold
+dark text, the rest in plain grey. Default \code{0.05}. The heatmap and a
+comparison without a test ignore it.}
+
+\item{show_residuals}{For the pyramid: whether to print each bar's
+standardised residual inside it. Default \code{FALSE}. The heatmap always
+prints the residuals.}
 }
 \value{
-An object of class \code{"net_sequence_comparison"} containing:
+A \code{net_sequence_comparison} object. \code{print()} shows the numbers
+of patterns and groups, the settings and the first \code{n} patterns, one
+row per pattern and group, rounded, and returns its input invisibly;
+\code{summary()} returns the pattern table, a data frame with one row per
+pattern (\code{format = "long"}: one row per pattern and group); \code{plot()}
+draws the residuals of the top patterns (see \emph{Plot styles}). The object
+holds:
 \describe{
-\item{patterns}{Tidy data.frame, one row per retained k-gram pattern.
-Always present: \code{pattern}, \code{length}, and one
-\code{freq_<group>}, \code{prop_<group>} and \code{resid_<group>}
-column per group. If \code{test = "permutation"}: \code{effect_size},
-\code{p_value}. If \code{test = "chisq"}: \code{statistic},
-\code{p_value}. Rows are ordered by ascending adjusted \code{p_value}
-when a test was run, and by descending maximum absolute residual
-otherwise.}
-\item{groups}{Character vector of group names, sorted.}
-\item{n_patterns}{Integer. Number of rows in \code{patterns}, i.e. the
-patterns meeting \code{min_freq} in every group.}
-\item{params}{List of sub, min_freq, test, iter, adjust.}
+\item{patterns}{The pattern table, one row per k-gram kept. Always:
+\code{pattern}, \code{length}, and per group \verb{freq_<group>} (the count),
+\verb{prop_<group>} (the count as a share of all k-grams of that length
+in the group, rare ones included) and \verb{resid_<group>} (the
+standardised residual). With \code{test = "permutation"} also
+\code{effect_size} and \code{p_value}; with \code{test = "chisq"}, \code{statistic} and
+\code{p_value}. The p-values are adjusted. Rows are ordered by ascending
+\code{p_value} (ties by the larger absolute effect size, or the larger
+statistic) when a test
+was run, and by descending largest absolute residual otherwise.}
+\item{groups}{The group names, sorted.}
+\item{n_patterns}{The number of rows of the pattern table: the
+patterns that reach \code{min_freq} in every group.}
+\item{params}{The settings used: \code{sub} (after dropping lengths longer
+than the sequences), \code{min_freq}, \code{test}, \code{iter} and \code{adjust}; with
+\code{actor} and \code{test = "permutation"} also \code{actor} (the column name),
+\code{n_actors} (the number of distinct actors among the sequences with a
+group) and \code{design} (\code{"between"} when every actor lies in one group,
+\code{"within"} when every actor lies in several, \code{"mixed"} otherwise).
+With several \code{actor} levels, \code{n_actors} counts the innermost level,
+\code{design} reads \code{"<level>: <design> (<n> actors)"} for every level,
+and \code{actor_levels} is a data frame with one row per level: \code{level},
+\code{n_actors}, \code{n_pure} and \code{n_crossed} (the units the shuffle met at
+that level, inside crossed units above, in one group or in several)
+and \code{design} (\code{"not opened"} when no unit above was crossed).}
 }
-
-In \code{print.net_sequence_comparison()}: The input object, invisibly.
-
-In \code{summary.net_sequence_comparison()}: The \code{patterns} data.frame: tidy, one row per k-gram pattern, with a frequency, proportion and standardized-residual column per group, and the test columns when \code{test} was not \code{"none"}.
-
-In \code{plot.net_sequence_comparison()}: The drawn \code{ggplot} object, invisibly (the plot is also printed). \code{NULL}, invisibly, when the object holds no patterns.
 }
 \description{
-Extracts all k-gram patterns (subsequences of length k) from sequences
-in each group, computes standardized residuals against the independence
-model, and optionally runs a permutation or chi-square test of
-group differences.
+\code{sequence_compare()} compares how often short subsequences occur in two
+or more groups of sequences. For each pattern length in \code{sub} it counts
+every k-gram (a run of k consecutive states, such as \code{"A->B->C"}) in
+each group, keeps the patterns that are frequent enough in every group,
+and returns a \code{net_sequence_comparison} whose pattern table has one row
+per pattern with its count, proportion and standardised residual in each
+group and, optionally, a permutation or chi-square test of whether its
+frequency differs between the groups. It takes a grouped network, a
+single network or wide sequences with a grouping.
+
+A residual says how far a group's count of a pattern lies from the count
+expected if pattern and group were independent, in approximately
+standard-normal units (Haberman, 1973); a positive value means the
+pattern is more frequent in that group than independence predicts. The
+p-values are adjusted across every pattern tested. The permutation test
+treats the sequence as the
+unit, while the chi-square test treats every occurrence as independent,
+which overstates the evidence when occurrences within a sequence depend
+on each other (see \emph{Details}). Patterns of different lengths overlap
+(each 3-gram contains two 2-grams), so their tests are not independent of
+each other. \code{\link[=sequence_patterns]{sequence_patterns()}} with \code{group} asks the related question
+of whether a pattern is present in more sequences of one group.
 }
 \details{
-Standardized residuals are always computed from a 2xG contingency table
-of (this pattern vs. everything else) using the textbook formula
-\code{(o - e) / sqrt(e * (1 - r/N) * (1 - c/N))}. They describe how much
-each group's count for a given pattern deviates from expectation under
-independence, scaled to be approximately N(0,1) under the null.
+The standardised residuals come from the 2 x G table of the pattern's
+counts against the counts of all other k-grams of the same length in
+each group, with the formula
+\code{(o - e) / sqrt(e * (1 - r/N) * (1 - c/N))}. They are always
+computed, whatever \code{test} is. A k-gram that spans a missing position is
+not counted.
 
-The optional \code{test} argument chooses an inference method:
+\code{test} chooses the inference:
 \describe{
-\item{\code{"permutation"}}{Shuffles group labels across sequences and
-recomputes a per-pattern statistic (row-wise Euclidean residual norm).
-Answers: "is this pattern's distribution associated with group
-membership at the \emph{actor} level?" Respects the sequence as the
-unit of analysis; can be underpowered when the number of sequences
-is small.}
-\item{\code{"chisq"}}{Runs \code{chisq.test} on the 2xG table per
-pattern. Answers: "do the group \emph{streams} generate this pattern
-at different rates?" Treats each k-gram occurrence as an event; fast
-and powerful even with few sequences, but the iid assumption it makes
-is optimistic when sequences are strongly autocorrelated.}
-\item{\code{"none"}}{Skip inference. Only residuals, frequencies, and
-proportions are returned.}
+\item{\code{"permutation"}}{Shuffles the group labels across
+sequences \code{iter} times and recomputes, for each pattern, the
+Euclidean norm of its row of differences between observed and
+expected counts in the patterns-by-groups table of every pattern
+observed at that length (expected under independence), whether or
+not \code{min_freq} keeps it, so the filter does not change the null
+distribution of a reported pattern. It asks whether the
+pattern's distribution is associated with group membership at the
+level of the sequence,
+which respects the sequence as the unit of analysis but has little
+power when there are few sequences. The p-value is
+\code{(b + 1) / (iter + 1)}, where \code{b} counts the permutations with a
+statistic at least as large as the observed one, so it cannot fall
+below \code{1 / (iter + 1)}. The effect size is the observed statistic
+minus the mean of the permuted ones, divided by their standard
+deviation (taken as 1 when the permuted statistics do not vary; with
+\code{iter = 1} the effect size is \code{NA}, since at least two permutations
+are needed). The shuffles use R's random number generator: call
+\code{\link[base:Random]{base::set.seed()}} first for reproducible p-values.}
+\item{\code{"chisq"}}{Runs \code{\link[stats:chisq.test]{stats::chisq.test()}} on each pattern's
+2 x G table (with Yates' continuity correction when there are two
+groups). It asks whether the groups' streams of k-grams produce the
+pattern at different rates, treating every occurrence as an
+independent event: it is fast and has power with few sequences, but
+the independence it assumes is optimistic when sequences are
+strongly autocorrelated.}
+\item{\code{"none"}}{No test; the counts, proportions and residuals
+only.}
 }
 
-P-values are adjusted once across all patterns (not per-pattern) using
-any method supported by \code{\link[stats]{p.adjust}}. The default is
-\code{"fdr"} (Benjamini-Hochberg).
+The p-values are adjusted once across all patterns of all lengths, with
+\code{\link[stats:p.adjust]{stats::p.adjust()}}.
 }
+\section{Nested data and \code{actor}}{
+
+The permutation test treats every sequence as exchangeable. When several
+sequences come from the same actor (sessions of one student, students of
+one team), they resemble each other, and shuffling single sequences
+understates how much the pattern counts vary by chance: when the groups
+are made of different actors, the test then rejects too often. \code{actor}
+names the column identifying the actor of each sequence, and the shuffle
+respects it, as in \code{\link[=permutation]{permutation()}} (Good, 2005; Anderson & ter Braak,
+2003): an actor whose sequences all lie in one group keeps them together
+and moves as a whole, its group label shuffled among the other such
+actors; an actor with sequences in several groups (a within-actor design,
+such as pre and post sessions of each student) has its labels shuffled
+among its own sequences only, so it keeps its number of sequences in each
+group. Mixed designs combine the two. Use it whenever the groups are made
+of different actors; for groups within actors it costs little. The
+observed counts, proportions and residuals do not change; only the
+p-values and effect sizes do. Sequences with a missing group keep it.
+With few actors there are few distinct ways to shuffle them, and a
+warning of class \code{nestimate_few_actors} is raised when no p-value could
+fall below 0.05.
+
+Several columns, outermost first (\code{actor = c("Group", "Student")}), are
+nested levels, the unit at each level being the combination of its column
+with the ones before it. The labels are then shuffled at the level where
+they are assigned, within the units above it, as in \code{\link[=permutation]{permutation()}}: units
+whose sequences all lie in one group exchange their labels with the other
+such units of the same parent (all top-level units at the first level),
+each moving whole; a unit with sequences in several groups is opened at
+the next level, and inside such a unit of the last level single sequences
+exchange labels. One column runs exactly the one-level scheme above.
+}
+
 \section{Plot styles}{
 
-Visualizes pattern-level standardized residuals across groups. Two styles
-are available, and \code{style = "auto"} (the default) picks between them
-by the number of groups:
+\code{plot()} draws the standardised residuals of the top \code{top_n} patterns,
+prints the plot and returns the \code{ggplot} invisibly (\code{NULL}, with a
+message, when there are no patterns). \code{style = "auto"} (the default)
+picks the style from the number of groups:
 \describe{
-\item{\code{"pyramid"}}{Back-to-back bars of pattern proportions, shaded
-by each side's standardized residual. Requires exactly 2 groups; an
-explicit \code{style = "pyramid"} on any other number is an error.}
-\item{\code{"heatmap"}}{One tile per (pattern, group) cell, colored by
-standardized residual. Works for any number of groups.}
+\item{\code{"pyramid"}}{Back-to-back bars of each pattern's proportion
+in the two groups, each bar shaded by that group's standardised
+residual (the colour saturates at plus or minus 3), with the
+(adjusted) p-value in the gap between the bars when a test was run.
+Needs exactly 2 groups.}
+\item{\code{"heatmap"}}{One tile per pattern and group, coloured by
+the standardised residual (the colour saturates at plus or minus 3)
+and labelled with its value. Works for any number of groups.}
 }
-Residuals are read directly from the \code{resid_<group>} columns in
-\code{$patterns}, which are always populated regardless of the inference
-method chosen in \code{sequence_compare}.
+The residuals are filled whatever \code{test} was chosen, so both styles work
+after \code{test = "none"}.
 }
 
 \examples{
@@ -153,11 +294,27 @@ seqs <- data.frame(
 grp <- rep(c("X", "Y"), 30)
 net <- build_network(seqs, method = "relative")
 res <- sequence_compare(net, group = grp, sub = 2:3, test = "chisq")
+\donttest{
+# Students are nested in teams, and Achiever is a team-level label:
+# shuffle whole teams, not single students
+net <- build_network(group_regulation_long, method = "relative",
+                     actor = "Actor", action = "Action", time = "Time",
+                     group = "Achiever")
+set.seed(1)
+sequence_compare(net, sub = 2, iter = 20, actor = "Group")
+}
 
 }
 \references{
+Anderson, M. J., & ter Braak, C. J. F. (2003). Permutation tests for
+multi-factorial analysis of variance. \emph{Journal of Statistical
+Computation and Simulation}, 73(2), 85-113. (the \code{actor} shuffle)
+
+Good, P. (2005). \emph{Permutation, Parametric, and Bootstrap Tests of
+Hypotheses} (3rd ed.). Springer. (the \code{actor} shuffle)
+
 Haberman, S. J. (1973). The analysis of residuals in cross-classified
-tables. \emph{Biometrics}, 29(1), 205--220. (standardized residuals)
+tables. \emph{Biometrics}, 29(1), 205--220. (standardised residuals)
 
 Benjamini, Y. & Hochberg, Y. (1995). Controlling the false discovery rate.
 \emph{Journal of the Royal Statistical Society B}, 57(1), 289--300.

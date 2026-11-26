@@ -8,38 +8,22 @@
 \alias{summary.netobject}
 \alias{summary.netobject_group}
 \alias{print.summary.netobject}
+\alias{[.summary.netobject_group}
 \alias{print.summary.netobject_group}
-\title{Build a Network}
+\title{Estimate a network}
 \usage{
 build_network(
   data,
   method,
-  actor = NULL,
-  action = NULL,
-  time = NULL,
-  session = NULL,
-  order = NULL,
-  codes = NULL,
+  ...,
   group = NULL,
-  format = "auto",
-  window_size = 3L,
-  mode = c("non-overlapping", "overlapping"),
   scaling = NULL,
   threshold = 0,
-  level = NULL,
-  time_threshold = 900,
-  timezone = "UTC",
-  predictability = TRUE,
-  state_cols = NULL,
-  metadata_cols = NULL,
-  start = FALSE,
-  end = FALSE,
-  params = list(),
   labels = NULL,
-  ...
+  inherit = FALSE
 )
 
-\method{print}{netobject}(x, ...)
+\method{print}{netobject}(x, n = 10L, ...)
 
 \method{print}{netobject_group}(x, digits = 3L, ...)
 
@@ -47,179 +31,127 @@ build_network(
 
 \method{summary}{netobject}(object, ...)
 
-\method{summary}{netobject_group}(object, combined = TRUE, ...)
+\method{summary}{netobject_group}(object, combined = TRUE, format = c("long", "wide"), ...)
 
 \method{print}{summary.netobject}(x, ...)
+
+\method{[}{summary.netobject_group}(x, i, j, ...)
 
 \method{print}{summary.netobject_group}(x, ...)
 }
 \arguments{
-\item{data}{Data frame (sequences or per-observation frequencies) or a
-square symmetric matrix (correlation or covariance). A fitted
-\code{net_clustering} or \code{net_mmm} object is also accepted: the
-per-cluster networks are (re)built and a \code{netobject_group} is
-returned.}
+\item{data}{The data the method reads (see its page), or a fitted
+clustering (\code{net_clustering}, \code{net_mmm}), to build one network per
+cluster with the clustering's method. Per-cluster \code{"latency"} networks
+are not available (a clustering keeps the sequences, not the event
+times): name another \code{method}, or the error has class
+\code{nestimate_latency_clusters}.}
 
-\item{method}{Character. Required, except when \code{data} is a
-\code{net_clustering} or \code{net_mmm} object, where the fitted
-object's own network method is used. Name of a registered estimator.
-Built-in methods: \code{"relative"}, \code{"frequency"},
-\code{"co_occurrence"}, \code{"cor"}, \code{"pcor"}, \code{"glasso"},
-\code{"ising"}, \code{"mgm"}, \code{"attention"}, \code{"wtna"},
-\code{"wtna_cooccurrence"}, \code{"ngram"}, \code{"gap"},
-\code{"reverse"}. The last three mirror \code{tna::build_model()}
-types \code{"n-gram"} (adjacent pairs counted once per n-gram window
-containing them; \code{params = list(n_gram = 2)}), \code{"gap"}
-(pairs up to \code{max_gap + 1} positions apart, weighted by
-\code{1 / distance}; \code{params = list(max_gap = 1)}) and
-\code{"reverse"} (reply network: the transpose of \code{"frequency"};
-\code{params = list(weighted = FALSE)}). All three return raw weights;
-add \code{scaling = "normalize"} for row probabilities.
-Aliases: \code{"tna"} and \code{"transition"} map to \code{"relative"};
-\code{"ftna"} and \code{"counts"} map to \code{"frequency"};
-\code{"cna"} and \code{"wcna"} map to \code{"co_occurrence"};
-\code{"corr"} and \code{"correlation"} map to \code{"cor"};
-\code{"partial"} maps to \code{"pcor"};
-\code{"ebicglasso"} and \code{"regularized"} map to \code{"glasso"};
-\code{"isingfit"} maps to \code{"ising"};
-\code{"atna"} maps to \code{"attention"};
-\code{"mixed"} and \code{"mixed_graphical"} map to \code{"mgm"};
-\code{"wtna_transition"} maps to \code{"wtna"};
-\code{"co-occurrence"} maps to \code{"co_occurrence"};
-\code{"n-gram"} and \code{"n_gram"} map to \code{"ngram"}.}
+\item{method}{The estimator. Each has its own page with its arguments:
+\tabular{lll}{
+\emph{Sequences and event logs} \tab \tab \cr
+\code{"relative"} \tab transition network analysis (TNA) \tab see \code{\link[=build_tna]{build_tna()}} for details \cr
+\code{"frequency"} \tab frequency transition network analysis (FTNA) \tab see \code{\link[=build_ftna]{build_ftna()}} for details \cr
+\code{"attention"} \tab attention transition network analysis (ATNA) \tab see \code{\link[=build_atna]{build_atna()}} for details \cr
+\code{"co_occurrence"} \tab co-occurrence network analysis (CNA) \tab see \code{\link[=build_cna]{build_cna()}} for details \cr
+\code{"ngram"} \tab n-gram transition network analysis \tab see \code{\link[=build_ngram]{build_ngram()}} for details \cr
+\code{"gap"} \tab gap transition network analysis \tab see \code{\link[=build_gap]{build_gap()}} for details \cr
+\code{"reverse"} \tab reverse (reply) transition network analysis \tab see \code{\link[=build_reverse]{build_reverse()}} for details \cr
+\emph{Message logs} \tab \tab \cr
+\code{"latency"} \tab latency network analysis \tab see \code{\link[=build_latency]{build_latency()}} for details \cr
+\emph{One-hot codes} \tab \tab \cr
+\code{"wtna"} \tab window transition network analysis (WTNA) \tab see \code{\link[=build_wtna]{build_wtna()}} for details \cr
+\code{"wtna_cooccurrence"} \tab window co-occurrence network analysis \tab see \code{\link[=wtna]{wtna()}} for details \cr
+\emph{Numeric variables} \tab \tab \cr
+\code{"cor"} \tab correlation network \tab see \code{\link[=build_cor]{build_cor()}} for details \cr
+\code{"pcor"} \tab partial correlation network \tab see \code{\link[=build_pcor]{build_pcor()}} for details \cr
+\code{"glasso"} \tab EBIC graphical lasso network \tab see \code{\link[=build_glasso]{build_glasso()}} for details \cr
+\code{"ising"} \tab Ising model \tab see \code{\link[=build_ising]{build_ising()}} for details \cr
+\code{"mgm"} \tab mixed graphical model (MGM) \tab see \code{\link[=build_mgm]{build_mgm()}} for details \cr
+}
+The other names \code{\link[=list_estimators]{list_estimators()}} shows (\code{"tna"}, \code{"ftna"},
+\code{"atna"}, \code{"cna"}, ...) also work, and an estimator added with
+\code{\link[=register_estimator]{register_estimator()}} is called by its name. Required, except for a
+fitted clustering, whose own method is used.}
 
-\item{actor}{Character. Name of the actor/person ID column for sequence
-grouping. Default: \code{NULL}.}
+\item{...}{The method's arguments, by name, as listed on its page, such as
+\code{actor}, \code{action}, \code{start} or \code{lambda}. For the \code{print()} and
+\code{summary()} methods: ignored.}
 
-\item{action}{Character. Name of the action/state column (long format).
-Default: \code{NULL}.}
+\item{group}{A column to split the data by: one network per value,
+returned as a \code{netobject_group}. Default \code{NULL}.}
 
-\item{time}{Character. Name of the time column (long format).
-Default: \code{NULL}.}
+\item{scaling}{Rescaling applied to the weights after estimation, in the
+order given: \code{"minmax"} rescales the weights to run from 0 to 1, over
+every cell for the transition methods (tna's rule, so with no zero cell
+the smallest weight becomes 0) and over the non-zero weights, into
+(0, 1], for the other methods, \code{"max"} divides by the largest absolute
+weight, \code{"rank"} replaces the non-zero weights by their ranks, and
+\code{"normalize"} makes each row's absolute weights sum to 1; an undirected
+network whose matrix it makes asymmetric becomes directed, so both of
+a pair's values are kept as edges. Zero weights stay zero under every
+option. Combine them as in \code{c("rank", "minmax")}. Default \code{NULL}
+(none).}
 
-\item{session}{Character. Name of the session column. Default: \code{NULL}.}
+\item{threshold}{Weights whose absolute value is below this are set to
+zero. Default \code{0} (none).}
 
-\item{order}{Character. Name of the ordering column. Default: \code{NULL}.}
+\item{labels}{New display labels for the nodes, applied after estimation:
+a two-column data frame (\code{name}, \code{label}), a named character vector
+\code{c(name = "label")} or a named list. It rewrites the node labels and the
+weight matrix's dimnames; nodes not listed keep their names. Default
+\code{NULL}.}
 
-\item{codes}{Character vector. Column names of one-hot encoded states
-(for onehot format). Default: \code{NULL}.}
+\item{inherit}{Only when \code{data} is a fitted clustering (\code{net_clustering}
+or \code{net_mmm}) of a network: whether the per-cluster networks also take
+that network's \code{threshold}, \code{scaling} and estimator settings. \code{FALSE}
+(default) builds them with its method and the arguments given here;
+\code{TRUE} uses its settings for any not given here, when the clusters are
+built with its method. The relative networks of a \code{net_mmm} are the
+fitted chains, which take only its \code{threshold} and \code{scaling}.}
 
-\item{group}{Character. Name of a grouping column for per-group networks.
-Returns a \code{netobject_group} (named list of netobjects).
-Default: \code{NULL}.}
+\item{x}{For the \code{print()} methods: a \code{netobject}, \code{netobject_group} or
+\code{netobject_ml}, or the result of \code{summary()} on one.}
 
-\item{format}{Character. Input format: \code{"auto"}, \code{"wide"},
-\code{"long"}, or \code{"onehot"}. Default: \code{"auto"}.}
+\item{n}{For \code{print()} of a \code{netobject}: the number of edges listed,
+strongest first, self-loops included. Default \code{10}; \code{Inf} lists them
+all, as does \code{\link[=extract_edges]{extract_edges()}} with \code{include_self = TRUE};
+\code{\link[=extract_transition_matrix]{extract_transition_matrix()}} the weight matrix and
+\code{\link[=extract_initial_probs]{extract_initial_probs()}} the initial probabilities.}
 
-\item{window_size}{Integer. Window size for one-hot windowing.
-Default: \code{3L}.}
+\item{digits}{For \code{print()} of a \code{netobject_group}: decimal places of the
+weight range. Default \code{3}.}
 
-\item{mode}{Character. Windowing mode for one-hot input only:
-\code{"non-overlapping"} or \code{"overlapping"}. Has no effect on
-wide or long sequence data (only the one-hot/wtna path reads it).
-Default: \code{"non-overlapping"}.}
+\item{object}{For \code{summary()}: a \code{netobject} or \code{netobject_group}.}
 
-\item{scaling}{Character vector or NULL. Post-estimation scaling to apply
-(in order). Options: \code{"minmax"}, \code{"max"}, \code{"rank"},
-\code{"normalize"}. Can combine: \code{c("rank", "minmax")}.
-Default: \code{NULL} (no scaling).}
+\item{combined}{For \code{summary()} of a \code{netobject_group}: \code{TRUE} (default)
+joins the groups' metrics into one data frame; \code{FALSE} returns a named
+list of the per-group tables.}
 
-\item{threshold}{Numeric. Absolute values below this are set to zero in the
-result matrix. Default: 0 (no thresholding).}
+\item{format}{For \code{summary()} of a \code{netobject_group} with
+\code{combined = TRUE}: \code{"long"} (default), one row per metric and group
+(\code{metric}, \code{group}, \code{value}), or \code{"wide"}, one row per metric with a
+column per group. Both print as a metric-by-group grid.}
 
-\item{level}{Character or NULL. Multilevel decomposition for the undirected
-association methods (\code{cor}, \code{pcor}, \code{glasso}); a directed
-estimator errors. One of \code{NULL}, \code{"between"}, \code{"within"},
-\code{"both"}. Requires an id column, supplied either as \code{actor} or
-as \code{params$id} / \code{params$id_col}. Default: \code{NULL}.}
-
-\item{time_threshold}{Numeric or FALSE. Maximum time gap (seconds) for long
-format session splitting. Set to \code{FALSE} to switch session-interval
-splitting off, so each actor (or actor-session) forms a single sequence.
-Default: \code{900}.}
-
-\item{timezone}{Character. Olson time zone used to interpret naive
-timestamps in long-format data (offset-bearing timestamps such as
-\code{...Z} or \code{+02:00} are converted from their offset). Passed to
-\code{\link{prepare}}. Default: \code{"UTC"}.}
-
-\item{predictability}{Logical. If \code{TRUE} (default), compute and store
-node predictability (R-squared) for undirected association methods
-(glasso, pcor, cor). Stored in \code{$predictability} and auto-displayed
-as donuts by \code{cograph::splot()}.}
-
-\item{state_cols}{Character vector or \code{NULL}. Explicit names of columns
-to classify as state columns in the returned netobject's \code{$data}
-slot. When provided, all other columns of the cleaned input go to
-\code{$metadata}. Auto-detection (values-in-nodes heuristic) is bypassed.
-Use this when a metadata column happens to contain values that overlap
-with node names (e.g. condition labels \code{"A","B","C"} and nodes
-\code{"A","B","C"}) and auto-detection would misclassify it. Default:
-\code{NULL} (auto-detect).}
-
-\item{metadata_cols}{Character vector or \code{NULL}. Explicit names of
-columns to force into the \code{$metadata} slot. The remaining columns
-are auto-detected as state via the values-in-nodes rule. Cannot overlap
-with \code{state_cols}. Default: \code{NULL}.}
-
-\item{start}{Boundary marker prepended to every sequence as an explicit
-start state (a pure source: no incoming edges, every sequence's first
-transition is \code{start -> first_observed}). \code{FALSE} (default)
-adds nothing; \code{TRUE} uses the label \code{"Start"}; a single string
-uses that string as the label. Only valid for the transition methods
-(\code{relative}, \code{frequency}, \code{co_occurrence},
-\code{attention}, \code{ngram}, \code{gap}, \code{reverse}); errors
-otherwise (\code{wtna} included).}
-
-\item{end}{Boundary marker placed in the single cell after each sequence's
-last observed (non-\code{NA}) state, as an explicit terminal state (a
-pure sink: no outgoing edges, no self-loop -- distinct from
-\code{\link{mark_terminal_state}}, which fills all trailing NAs into an
-absorbing state). \code{FALSE} (default) adds nothing; \code{TRUE} uses
-the label \code{"End"}; a single string uses that string as the label.
-Same method restriction as \code{start}.}
-
-\item{params}{Named list. Method-specific parameters passed to the estimator
-function (e.g. \code{list(gamma = 0.5)} for glasso, or
-\code{list(format = "wide")} for transition methods). This is the key
-composability feature: downstream functions like bootstrap or grid search
-can store and replay the full params list without knowing method internals.
-Transition estimators accept tna-style sequence options such as
-\code{weighted} and \code{concat} (and the low-level \code{begin_state}
-/ \code{end_state}, of which \code{start} / \code{end} are the public
-form -- see those arguments).
-Column-like entries in \code{params} (\code{action}, \code{id},
-\code{id_col}, \code{actor}, \code{time}, \code{session}, \code{order},
-\code{cols}, \code{codes}, and \code{group}) are resolved before format
-detection and must name existing columns. If the same column role is supplied both directly and
-through \code{params}, the names must agree.}
-
-\item{labels}{Optional name -> label remap applied after construction.
-Accepts a 2-column data.frame \code{(name, label)}, a named character
-vector \code{c(name = "label")}, or a named list. Rewrites
-\code{$nodes$label} and \code{dimnames(weights)}. Unmapped names pass
-through unchanged.}
-
-\item{...}{Additional arguments passed to the estimator function.
-In \code{print.netobject()}, \code{print.netobject_group()} and \code{print.netobject_ml()}: Additional arguments (ignored). In \code{print.summary.netobject()}, \code{print.summary.netobject_group()}, \code{summary.netobject()} and \code{summary.netobject_group()}: Ignored.}
-
-\item{x}{For the \code{print()} method: an object of class \code{netobject}, \code{netobject_group} or \code{netobject_ml} (or its \code{summary()}).}
-
-\item{digits}{Integer. Decimal places for the weight summary. Default \code{3}. Non-breaking: \code{print(x)} keeps the same shape as before, with the addition of a weight-range column.}
-
-\item{object}{For the \code{summary()} method: an object of class \code{netobject} or \code{netobject_group}.}
-
-\item{combined}{Logical. Combine into one wide data.frame? Default \code{TRUE}.}
+\item{i, j}{For \code{[} on a grouped summary: rows and columns, as for a data
+frame. A subset is a plain data frame.}
 }
 \value{
-An object of class \code{c("netobject", "cograph_network")} containing:
+A \code{netobject} (class \code{c("netobject", "cograph_network")}). Print it
+for an overview; \code{\link[=extract_edges]{extract_edges()}} gives one row per edge, \code{\link[=extract_transition_matrix]{extract_transition_matrix()}}
+and \code{\link[=extract_initial_probs]{extract_initial_probs()}} the weights and initial-state
+probabilities, and \code{cograph::splot()} draws it. \code{\link[=summary]{summary()}} returns the
+descriptive metrics, one row per metric (a \code{netobject_group} gives one
+row per metric and group, with a \code{group} column). The \code{print()} methods
+return their input invisibly.
+The \code{netobject}'s fields:
 \describe{
 \item{data}{The state columns of the cleaned input data, as a data frame.}
 \item{metadata}{Data frame of the non-state columns of the cleaned input
 (and, for long input, the per-sequence metadata), or NULL.}
 \item{weights}{The estimated network weight matrix.}
 \item{nodes}{Data frame with columns \code{id}, \code{label}, \code{name},
-\code{x}, \code{y}. Node labels are in \code{$nodes$label}.}
+\code{x}, \code{y}.}
 \item{edges}{Data frame of non-zero edges with integer \code{from}/\code{to}
 (node IDs) and numeric \code{weight}.}
 \item{directed}{Logical. Whether the network is directed.}
@@ -229,7 +161,8 @@ An object of class \code{c("netobject", "cograph_network")} containing:
 \item{threshold}{The threshold applied.}
 \item{n_nodes}{Number of nodes.}
 \item{n_edges}{Number of non-zero edges.}
-\item{level}{Decomposition level used (or NULL).}
+\item{level}{Decomposition level used, or NULL; for \code{mgm} built without
+a decomposition, the category count of each variable.}
 \item{build_args}{The resolved column/format arguments (\code{actor},
 \code{action}, \code{time}, \code{session}, \code{order}, \code{codes},
 \code{format}, \code{window_size}, \code{mode}) used for this build.}
@@ -237,93 +170,97 @@ An object of class \code{c("netobject", "cograph_network")} containing:
 (cograph-compatible).}
 \item{node_groups}{Node groupings data frame, or NULL.}
 \item{predictability}{Named numeric vector of R-squared predictability
-values per node (for undirected association methods when
-\code{predictability = TRUE}). NULL for directed methods.}
+values per node, for \code{cor}, \code{pcor} and \code{glasso} when
+\code{predictability = TRUE}; NULL otherwise.}
 }
-Method-specific extras (e.g. \code{precision_matrix}, \code{cor_matrix},
-\code{frequency_matrix}, \code{initial}, \code{lambda_selected}, etc.) are
-preserved from the estimator output.
+The estimator's own results are kept beside these fields, depending on
+the method: for example \code{frequency_matrix} and \code{initial} for \code{relative},
+\code{frequency}, \code{ngram}, \code{gap} and \code{reverse} (only \code{initial} for
+\code{attention}, neither for \code{co_occurrence}), \code{cor_matrix} and the sample
+size \code{n} for \code{cor}, \code{pcor} and \code{glasso}, \code{precision_matrix} for \code{pcor}
+and \code{glasso}, and \code{lambda_selected} for \code{glasso}. A \code{latency} network
+keeps \code{initial}, \code{n_replies} and \code{median_latency} (matrices laid out as
+the weights), \code{latency_cap_seconds} (the resolved global cap, also in
+\code{params}), \code{latency_unit_caps} (the per-unit caps of a non-global
+\code{latency_scope}, named by unit, also in \code{params}) and \code{latency_time}, the
+event times in seconds (and, for the \code{"actor"} and \code{"session"} scopes,
+each sequence's unit), one row per row of \code{data}.
 
-When \code{level = "both"}, returns an object of class
-\code{"netobject_ml"} with \code{$between} and \code{$within}
-sub-networks and a \code{$method} field. \code{level = "between"} or
-\code{"within"} returns a single \code{netobject} estimated on the
-decomposed data.
+With \code{level = "both"}, the result is a \code{netobject_ml} holding the
+between-person and within-person networks (\code{between} and \code{within}, each a
+\code{netobject}) and the \code{method}. \code{level = "between"} or \code{"within"} returns
+a single \code{netobject} estimated on the decomposed data.
 
-When \code{group} is supplied (or \code{data} is a \code{net_clustering} /
-\code{net_mmm} object), returns an object of class
-\code{"netobject_group"}: a named list of \code{netobject}s, one per group,
-carrying the grouping column in \code{attr(x, "group_col")}.
-
-In \code{print.netobject()}, \code{print.netobject_group()} and \code{print.netobject_ml()}: The input object, invisibly.
-
-In \code{summary.netobject()}: A \code{data.frame} with columns \code{metric} and \code{value}, of class \code{c("summary.netobject", "data.frame")}.
-
-In \code{summary.netobject_group()}: Either a \code{data.frame} (one column per group) or a named list of \code{summary.netobject} objects, of class \code{c("summary.netobject_group", ...)}.
-
-In \code{print.summary.netobject()}: \code{x}, invisibly.
-
-In \code{print.summary.netobject_group()}: \code{x}, invisibly.
+With \code{group}, or when \code{data} is a \code{net_clustering} or \code{net_mmm} object,
+the result is a \code{netobject_group}: a named list of \code{netobject}s, one per
+group, that records the grouping column in its \code{group_col} attribute.
 }
 \description{
-Universal network estimation function that supports both transition
-networks (relative, frequency, co-occurrence) and association networks
-(correlation, partial correlation, graphical lasso). Uses the global
-estimator registry, so custom estimators can also be used.
-}
-\details{
-The function works as follows:
-\enumerate{
-\item Resolves method aliases to canonical names.
-\item Validates explicit column arguments before any format guessing.
-\item Retrieves the estimator function from the global registry.
-\item For association methods with \code{level} specified, decomposes
-the data (between-person means or within-person centering).
-\item Calls the estimator: \code{do.call(fn, c(list(data = data), params))}.
-\item Applies scaling and thresholding to the result matrix.
-\item Extracts edges and constructs the \code{netobject}.
-}
+\code{build_network()} estimates a network from sequences, an event log,
+one-hot codes or numeric variables, with the estimator named by \code{method},
+and returns a \code{netobject}: the object every other Nestimate verb reads
+(bootstrap, permutation, centrality, clustering, plotting). Each method's
+arguments are on its own page, named under \code{method}; they are given here
+by name, as in \code{build_network(df, method = "relative", actor = "id")}.
 
-For long-format transition data, supplying \code{action} without
-\code{actor} is allowed and treats all rows as one sequence in row/time
-order. The function warns because a one-sequence transition network is not
-recommended and cannot be validated by bootstrap or other confirmatory
-tests.
+Column roles are declared, never read from names or values, and input
+that fits none of the readings raises an error of class
+\code{nestimate_bad_input}. The weights are point estimates: see how far they
+move under resampling with \code{\link[=bootstrap_network]{bootstrap_network()}}, and compare groups with
+\code{\link[=permutation]{permutation()}}.
 }
 \section{Methods}{
 
-\itemize{
-\item \code{print.netobject_group()}: Compact summary of a \code{netobject_group}. Header surfaces the source (a clustering attached by \code{\link{cluster_network}} or \code{\link{cluster_mmm}}, or a plain split by \code{group_col}). The per-group table carries node and edge counts, weight range, and -- when a clustering attribute is present -- N and percentage of sequences per cluster (matching the layout used by \code{\link{print.net_clustering}} and \code{\link{print.net_mmm}}).
-\item \code{summary.netobject()}: Computes node count, edge count, density, mean shortest-path distance, mean and SD of in/out strength, mean and SD of in/out degree, in/out degree centralization (Freeman), and reciprocity. Mirrors the metric set returned by \code{tna::summary.tna()} so a Nestimate netobject and the equivalent tna model report numerically identical descriptive metrics.
-\item \code{summary.netobject_group()}: Returns one summary per constituent network. With \code{combined = TRUE} (default) the per-group tables are joined into a single wide \code{data.frame} with one column per group; with \code{combined = FALSE} returns a named list.
-}
+Printing a \code{netobject} shows the kind of network, the range of its
+weights (with the numbers of positive and negative edges for \code{cor},
+\code{pcor}, \code{glasso} and \code{ising}, the mean weight otherwise), the weight
+matrix under the node labels, the initial probabilities and the
+predictability values when present, the sample size for \code{cor}, \code{pcor},
+\code{glasso} and \code{ising}, the tuning values of \code{glasso} and \code{ising}, and any
+scaling or threshold. Printing a \code{netobject_group} gives a header naming
+its source (a clustering from \code{build_network()} on a \code{net_clustering} or
+\code{net_mmm} fit, or \code{\link[=cluster_network]{cluster_network()}}, or a plain split by the grouping
+column) and one row per group with its node and edge counts and weight
+range; when the groups are clusters, it also shows the number and share
+of sequences in each, in the layout of the \code{\link[=build_clusters]{build_clusters()}} and
+\code{\link[=build_mmm]{build_mmm()}} prints. A \code{netobject_ml} prints the node, edge and sample
+counts of its between- and within-person networks.
+
+\code{summary()} gives the descriptive metrics \code{tna::summary.tna()} reports:
+node and edge counts, density, mean shortest-path distance, the mean and
+SD of out- and in-strength, the mean and SD of out-degree, out- and
+in-degree centralisation (Freeman) and reciprocity. A self-loop counts as
+an edge, and an undirected edge is counted once. Density divides the
+edge count, self-loops included, by the n(n - 1) off-diagonal pairs
+(n(n - 1) / 2 when undirected), as \code{tna::summary.tna()} and
+\code{igraph::edge_density(loops = FALSE)} do, and is capped at 1.
+Strengths sum absolute weights. Distances take each edge's absolute
+weight as its length, not its inverse, and pairs with no path between
+them are left out of the mean. Degree centralisation ignores self-loops,
+and reciprocity is the share of off-diagonal edges whose reverse is also
+present (1 for an undirected network). Mean distance and reciprocity are
+\code{NaN} when no pair qualifies. Printing a summary shows the counts as
+integers and the other metrics to four significant digits.
 }
 
 \examples{
-seqs <- data.frame(V1 = c("A","B","C","A"), V2 = c("B","C","A","B"))
-net <- build_network(seqs, method = "relative")
-net
-\donttest{
-# Transition network (relative probabilities)
-seqs <- data.frame(
-  V1 = sample(LETTERS[1:4], 30, TRUE), V2 = sample(LETTERS[1:4], 30, TRUE),
-  V3 = sample(LETTERS[1:4], 30, TRUE), V4 = sample(LETTERS[1:4], 30, TRUE)
-)
-net <- build_network(seqs, method = "relative")
-print(net)
+build_network(trajectories, method = "relative")
+build_network(group_regulation_long, method = "relative", actor = "Actor",
+              action = "Action", time = "Time", group = "Course")
+build_network(trajectories, method = "attention", lambda = 2)
+build_network(srl_strategies, method = "glasso", gamma = 0.25)
 
-# Association network (glasso)
-freq_data <- convert_sequence_format(seqs, format = "frequency")
-net_glasso <- build_network(freq_data, method = "glasso",
-                             params = list(gamma = 0.5, nlambda = 50))
-
-# With scaling
-net_scaled <- build_network(seqs, method = "relative",
-                             scaling = c("rank", "minmax"))
 }
-
+\references{
+Saqr, M., L\enc{ó}{o}pez-Pernas, S., T\enc{ö}{o}rm\enc{ä}{a}nen, T.,
+Kaliisa, R., Misiejuk, K., & Tikka, S. (2025). Transition network
+analysis: A novel framework for modeling, visualizing, and identifying the
+temporal patterns of learners and learning processes. In
+\emph{Proceedings of the 15th International Learning Analytics and
+Knowledge Conference (LAK25)}. ACM. \doi{10.1145/3706468.3706513}
 }
 \seealso{
-\code{\link{register_estimator}}, \code{\link{list_estimators}},
-\code{\link{bootstrap_network}}
+\code{\link[=list_estimators]{list_estimators()}} and \code{\link[=register_estimator]{register_estimator()}} for the estimator
+registry; \code{\link[=bootstrap_network]{bootstrap_network()}}, \code{\link[=permutation]{permutation()}} and \code{\link[=net_centrality]{net_centrality()}}
+for what to do with the network.
 }

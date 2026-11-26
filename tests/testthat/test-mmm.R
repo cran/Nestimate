@@ -640,10 +640,10 @@ test_that(".mmm_init_kmeans returns random post when kmeans fails", {
 })
 
 # ============================================
-# Coverage gap: build_mmm with k=2 covariates Newton step (L266, L270-282)
+# Covariate M-step (nnet::multinom on the posterior)
 # ============================================
 
-test_that("build_mmm with k=2 covariate Newton step runs without error", {
+test_that("build_mmm with k=2 covariates returns named mixing coefficients", {
   sim <- .make_mmm_cov_data(n = 80, seed = 11)
   mmm <- build_mmm(sim$data, k = 2, n_starts = 2, seed = 11,
                     covariates = "Age")
@@ -652,20 +652,69 @@ test_that("build_mmm with k=2 covariate Newton step runs without error", {
   expect_equal(ncol(mmm$covariates$beta), 2L)  # intercept + Age
 })
 
-# ============================================
-# Coverage gap: build_mmm with k=3 covariates general Newton step (L396-397)
-# ============================================
-
-test_that("build_mmm with k=3 runs general covariate Newton step", {
+test_that("build_mmm with k=3 covariates converges above the no-covariate fit", {
+  # The former hand-written Newton step diverged here (empty cluster,
+  # coefficients ~1e7, likelihood below the nested fit, converged = TRUE).
   sim <- .make_mmm_cov_data(n = 90, seed = 21)
-  expect_warning(
-    mmm <- build_mmm(sim$data, k = 3, n_starts = 2, seed = 21,
-                     covariates = "Age"),
-    "empty hard-assignment cluster"
-  )
+  mmm <- build_mmm(sim$data, k = 3, n_starts = 2, seed = 21,
+                   covariates = "Age")
+  no_cov <- build_mmm(sim$data[, setdiff(names(sim$data), "Age")], k = 3,
+                      n_starts = 2, seed = 21)
   expect_s3_class(mmm, "net_mmm")
-  expect_equal(mmm$k, 3L)
-  expect_true(!is.null(mmm$covariates))
+  expect_true(mmm$converged)
+  expect_true(all(tabulate(mmm$assignments, 3L) > 0L))
+  expect_true(all(is.finite(mmm$covariates$beta)))
+  expect_identical(colnames(mmm$covariates$beta), c("(Intercept)", "Age"))
+  # A model with covariate-dependent mixing nests the constant-mixing one.
+  expect_gte(mmm$log_likelihood, no_cov$log_likelihood)
+})
+
+test_that("covariate M-step maximises sum(post * log(pi)) over the softmax", {
+  set.seed(5)
+  n <- 120
+  X <- stats::model.matrix(~ x, data.frame(x = rnorm(n)))
+  post <- matrix(runif(n * 3), n)
+  post <- post / rowSums(post)
+  sm <- .mmm_softmax_mstep(post, X)
+  expect_true(sm$converged)
+  # the objective is concave, so its maximum is where the gradient
+  # t(X) (post - pi) of every non-reference class is zero
+  pi_fit <- exp(sm$log_pi_mat)
+  gradient <- crossprod(X, post[, -1L] - pi_fit[, -1L])
+  # (to the M-step's convergence tolerance, on a sum over 120 rows)
+  expect_lt(max(abs(gradient)), 1e-4)
+  # and it is a maximum: a small step in any coordinate lowers the objective
+  objective <- function(b) {
+    eta <- cbind(0, X %*% t(matrix(b, 2L, 2L)))
+    sum(post * (eta - log(rowSums(exp(eta)))))
+  }
+  top <- objective(c(sm$beta))
+  expect_equal(sum(post * sm$log_pi_mat), top)
+  steps <- lapply(seq_len(4L), \(i) replace(numeric(4), i, 1e-2))
+  expect_true(all(vapply(steps, \(h) objective(c(sm$beta) + h) < top &&
+                           objective(c(sm$beta) - h) < top, logical(1))))
+  # fitted mixing probabilities are a distribution per sequence
+  expect_equal(unname(rowSums(exp(sm$log_pi_mat))), rep(1, n), tolerance = 1e-12)
+})
+
+test_that("EM log-likelihood with covariates never decreases (k = 3)", {
+  set.seed(11)
+  seqs <- as.data.frame(matrix(sample(c("A", "B", "C"), 150 * 12, TRUE),
+                               150, 12))
+  cov <- data.frame(x = rnorm(150),
+                    z = factor(sample(c("a", "b", "c"), 150, TRUE)))
+  counts <- .precompute_per_sequence_wide(seqs, method = "relative",
+                                          cols = NULL, id_col = NULL,
+                                          states = c("A", "B", "C"))
+  init_state <- match(seqs[[1]], c("A", "B", "C"))
+  set.seed(3)
+  P0 <- matrix(runif(150 * 3), 150)
+  P0 <- P0 / rowSums(P0)
+  lls <- vapply(1:25, function(t) {
+    .mmm_em(counts, init_state, 3L, t, 1e-12, 0.01, 3L,
+            init_posterior = P0, cov_df = cov)$ll
+  }, numeric(1))
+  expect_true(all(diff(lls) > -1e-8))
 })
 
 # ============================================
@@ -816,4 +865,121 @@ test_that("build_mmm treats sentinel characters as real states (does not honor n
   )
   fit <- build_mmm(seqs, k = 2, n_starts = 1, max_iter = 5, seed = 1)
   expect_true("%" %in% fit$states)
+})
+
+test_that("build_mmm does not read an id or a covariate as a position", {
+  set.seed(2)
+  framed <- as.data.frame(matrix(sample(LETTERS[1:3], 240, TRUE), 40, 6),
+                          stringsAsFactors = FALSE)
+  names(framed) <- paste0("T", seq_len(6))
+  framed$course <- rep(c("x", "y"), 20)
+  framed$id <- seq_len(40)
+  expect_message(fit <- build_mmm(framed, k = 2, n_starts = 1, seed = 1),
+                 "`course`, `id` as covariates")
+  expect_identical(fit$states, c("A", "B", "C"))
+  expect_equal(fit$n_params, 17)
+  expect_identical(names(fit$metadata), c("course", "id"))
+})
+
+test_that("the EM mixing step does not depend on a covariate's location", {
+  set.seed(1)
+  x <- stats::rnorm(120)
+  post <- stats::plogis(0.8 * x + stats::rnorm(120))
+  post <- cbind(1 - post, post)
+  near <- .mmm_softmax_mstep(post, stats::model.matrix(~ x))
+  far <- .mmm_softmax_mstep(post, stats::model.matrix(~ I(x + 2000)))
+  expect_true(near$converged)
+  expect_equal(unname(far$beta[, 2L]), unname(near$beta[, 2L]), tolerance = 1e-6)
+  expect_equal(far$log_pi_mat, near$log_pi_mat, tolerance = 1e-6,
+               ignore_attr = TRUE)
+})
+
+test_that("build_network(net_mmm) keeps set-aside columns on every path", {
+  set.seed(2)
+  d <- as.data.frame(matrix(sample(LETTERS[1:3], 240, TRUE), 40, 6,
+                            dimnames = list(NULL, paste0("T", 1:6))))
+  d$id <- paste0("id", 1:40)
+  fit <- suppressMessages(build_mmm(d, k = 2, n_starts = 1, max_iter = 40,
+                                    seed = 1))
+  ids <- lapply(1:2, function(m) d$id[fit$assignments == m])
+  fitted_nets <- build_network(fit)
+  rebuilt <- build_network(fit, method = "frequency")
+  expect_identical(lapply(fitted_nets, function(n) n$metadata$id),
+                   stats::setNames(ids, names(fitted_nets)))
+  expect_identical(lapply(rebuilt, function(n) n$metadata$id),
+                   stats::setNames(ids, names(rebuilt)))
+  # The EM fit keeps its own object untouched.
+  expect_null(fit$models[[1L]]$metadata$id)
+})
+
+test_that("classification_error is 1 - mean max posterior (Vermunt & Magidson)", {
+  # Hand computation: max posteriors 0.9, 0.6, 0.7 -> errors 0.1, 0.4, 0.3,
+  # mean 0.8 / 3. The former rule (share with max posterior < 0.5) gave 0,
+  # as it must for any k = 2 posterior.
+  post <- matrix(c(0.9, 0.1,
+                   0.6, 0.4,
+                   0.3, 0.7), ncol = 2, byrow = TRUE)
+  q <- .mmm_quality(post, assignments = c(1L, 1L, 2L), M = 2L)
+  expect_equal(q$classification_error, 0.8 / 3, tolerance = 1e-12)
+  expect_equal(q$classification_error, 1 - q$avepp_overall, tolerance = 1e-12)
+})
+
+# A start whose EM stops with an error is left out, with a warning that
+# counts them, and the same starts are left out on one core and on two.
+# The error is injected into the screen runs (25 iterations) of the starts
+# whose first posterior is above 0.5.
+test_that("build_mmm() drops failed starts alike on one core and on two", {
+  seqs <- .make_mmm_data(n_per_group = 15, n_cols = 6, seed = 3)
+  real_em <- .mmm_em
+  old <- options(mc.cores = 1L)
+  on.exit(options(old), add = TRUE)
+  plain <- build_mmm(seqs, k = 2, n_starts = 8, seed = 11)
+
+  testthat::local_mocked_bindings(
+    .mmm_em = function(counts, init_state, n_comp, max_iter, ...,
+                       init_posterior = NULL) {
+      if (max_iter == 25L && init_posterior[1L, 1L] > 0.5) {
+        stop("injected start error", call. = FALSE)
+      }
+      real_em(counts, init_state, n_comp, max_iter, ...,
+              init_posterior = init_posterior)
+    }
+  )
+  fit_on <- function(cores) {
+    options(mc.cores = cores)
+    conditions <- list()
+    fit <- withCallingHandlers(
+      build_mmm(seqs, k = 2, n_starts = 8, seed = 11),
+      warning = function(w) {
+        conditions[[length(conditions) + 1L]] <<- w
+        invokeRestart("muffleWarning")
+      }
+    )
+    list(fit = fit, warnings = conditions)
+  }
+  serial <- fit_on(1L)
+  forked <- fit_on(2L)
+  expect_identical(length(serial$warnings), 1L)
+  expect_s3_class(serial$warnings[[1L]], "nestimate_mmm_start_failed")
+  expect_identical(conditionMessage(serial$warnings[[1L]]),
+                   conditionMessage(forked$warnings[[1L]]))
+  expect_match(conditionMessage(serial$warnings[[1L]]),
+               "of the 8 starts .* failed.*injected start error")
+  expect_identical(serial$fit, forked$fit)
+  expect_s3_class(serial$fit, "net_mmm")
+  expect_identical(dim(serial$fit$posterior), dim(plain$posterior))
+})
+
+test_that("build_mmm() stops when every start fails, on any core count", {
+  seqs <- .make_mmm_data(n_per_group = 15, n_cols = 6, seed = 3)
+  testthat::local_mocked_bindings(
+    .mmm_em = function(...) stop("injected start error", call. = FALSE)
+  )
+  old <- options(mc.cores = 1L)
+  on.exit(options(old), add = TRUE)
+  expect_error(build_mmm(seqs, k = 2, n_starts = 4, seed = 11),
+               class = "nestimate_mmm_failed")
+  options(mc.cores = 2L)
+  expect_error(build_mmm(seqs, k = 2, n_starts = 4, seed = 11),
+               class = "nestimate_mmm_failed")
 })

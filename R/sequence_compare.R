@@ -5,77 +5,196 @@ utils::globalVariables(c(
   "side", "x_center", "xmax", "xmin", "yidx", "ymax", "ymin"
 ))
 
-#' Compare Subsequence Patterns Between Groups
+#' Compare subsequence patterns between groups
 #'
 #' @description
-#' Extracts all k-gram patterns (subsequences of length k) from sequences
-#' in each group, computes standardized residuals against the independence
-#' model, and optionally runs a permutation or chi-square test of
-#' group differences.
+#' `sequence_compare()` compares how often short subsequences occur in two
+#' or more groups of sequences. For each pattern length in `sub` it counts
+#' every k-gram (a run of k consecutive states, such as `"A->B->C"`) in
+#' each group, keeps the patterns that are frequent enough in every group,
+#' and returns a `net_sequence_comparison` whose pattern table has one row
+#' per pattern with its count, proportion and standardised residual in each
+#' group and, optionally, a permutation or chi-square test of whether its
+#' frequency differs between the groups. It takes a grouped network, a
+#' single network or wide sequences with a grouping.
+#'
+#' A residual says how far a group's count of a pattern lies from the count
+#' expected if pattern and group were independent, in approximately
+#' standard-normal units (Haberman, 1973); a positive value means the
+#' pattern is more frequent in that group than independence predicts. The
+#' p-values are adjusted across every pattern tested. The permutation test
+#' treats the sequence as the
+#' unit, while the chi-square test treats every occurrence as independent,
+#' which overstates the evidence when occurrences within a sequence depend
+#' on each other (see *Details*). Patterns of different lengths overlap
+#' (each 3-gram contains two 2-grams), so their tests are not independent of
+#' each other. [sequence_patterns()] with `group` asks the related question
+#' of whether a pattern is present in more sequences of one group.
 #'
 #' @details
-#' Standardized residuals are always computed from a 2xG contingency table
-#' of (this pattern vs. everything else) using the textbook formula
-#' \code{(o - e) / sqrt(e * (1 - r/N) * (1 - c/N))}. They describe how much
-#' each group's count for a given pattern deviates from expectation under
-#' independence, scaled to be approximately N(0,1) under the null.
+#' The standardised residuals come from the 2 x G table of the pattern's
+#' counts against the counts of all other k-grams of the same length in
+#' each group, with the formula
+#' \code{(o - e) / sqrt(e * (1 - r/N) * (1 - c/N))}. They are always
+#' computed, whatever `test` is. A k-gram that spans a missing position is
+#' not counted.
 #'
-#' The optional \code{test} argument chooses an inference method:
+#' `test` chooses the inference:
 #' \describe{
-#'   \item{\code{"permutation"}}{Shuffles group labels across sequences and
-#'     recomputes a per-pattern statistic (row-wise Euclidean residual norm).
-#'     Answers: "is this pattern's distribution associated with group
-#'     membership at the \emph{actor} level?" Respects the sequence as the
-#'     unit of analysis; can be underpowered when the number of sequences
-#'     is small.}
-#'   \item{\code{"chisq"}}{Runs \code{chisq.test} on the 2xG table per
-#'     pattern. Answers: "do the group \emph{streams} generate this pattern
-#'     at different rates?" Treats each k-gram occurrence as an event; fast
-#'     and powerful even with few sequences, but the iid assumption it makes
-#'     is optimistic when sequences are strongly autocorrelated.}
-#'   \item{\code{"none"}}{Skip inference. Only residuals, frequencies, and
-#'     proportions are returned.}
+#'   \item{\code{"permutation"}}{Shuffles the group labels across
+#'     sequences `iter` times and recomputes, for each pattern, the
+#'     Euclidean norm of its row of differences between observed and
+#'     expected counts in the patterns-by-groups table of every pattern
+#'     observed at that length (expected under independence), whether or
+#'     not `min_freq` keeps it, so the filter does not change the null
+#'     distribution of a reported pattern. It asks whether the
+#'     pattern's distribution is associated with group membership at the
+#'     level of the sequence,
+#'     which respects the sequence as the unit of analysis but has little
+#'     power when there are few sequences. The p-value is
+#'     `(b + 1) / (iter + 1)`, where `b` counts the permutations with a
+#'     statistic at least as large as the observed one, so it cannot fall
+#'     below `1 / (iter + 1)`. The effect size is the observed statistic
+#'     minus the mean of the permuted ones, divided by their standard
+#'     deviation (taken as 1 when the permuted statistics do not vary; with
+#'     `iter = 1` the effect size is `NA`, since at least two permutations
+#'     are needed). The shuffles use R's random number generator: call
+#'     [base::set.seed()] first for reproducible p-values.}
+#'   \item{\code{"chisq"}}{Runs [stats::chisq.test()] on each pattern's
+#'     2 x G table (with Yates' continuity correction when there are two
+#'     groups). It asks whether the groups' streams of k-grams produce the
+#'     pattern at different rates, treating every occurrence as an
+#'     independent event: it is fast and has power with few sequences, but
+#'     the independence it assumes is optimistic when sequences are
+#'     strongly autocorrelated.}
+#'   \item{\code{"none"}}{No test; the counts, proportions and residuals
+#'     only.}
 #' }
 #'
-#' P-values are adjusted once across all patterns (not per-pattern) using
-#' any method supported by \code{\link[stats]{p.adjust}}. The default is
-#' \code{"fdr"} (Benjamini-Hochberg).
+#' The p-values are adjusted once across all patterns of all lengths, with
+#' [stats::p.adjust()].
 #'
-#' @param x A \code{netobject_group} (from grouped \code{build_network}),
-#'   a \code{netobject} (requires \code{group}), or a wide-format
-#'   \code{data.frame} (requires \code{group}). For the \code{print()} and \code{plot()} methods: an object of class \code{net_sequence_comparison}.
-#' @param group Character or vector. Column name or vector of group labels.
-#'   Not needed for \code{netobject_group}.
-#' @param sub Integer vector. Pattern lengths to analyze. Default: \code{3:5}.
-#' @param min_freq Integer. Minimum frequency in each group for a pattern
-#'   to be included: a pattern is kept only when its count reaches this
-#'   threshold in \emph{every} group. Default: 5.
-#' @param test Character. Inference method: one of \code{"permutation"}
-#'   (default), \code{"chisq"}, or \code{"none"}. See Details.
-#' @param iter Integer. Permutation iterations. Only used when
-#'   \code{test = "permutation"}. Default: 1000.
-#' @param adjust Character. P-value correction method (see
-#'   \code{\link[stats]{p.adjust}}). Default: \code{"fdr"}.
+#' @section Nested data and \code{actor}:
+#' The permutation test treats every sequence as exchangeable. When several
+#' sequences come from the same actor (sessions of one student, students of
+#' one team), they resemble each other, and shuffling single sequences
+#' understates how much the pattern counts vary by chance: when the groups
+#' are made of different actors, the test then rejects too often. `actor`
+#' names the column identifying the actor of each sequence, and the shuffle
+#' respects it, as in [permutation()] (Good, 2005; Anderson & ter Braak,
+#' 2003): an actor whose sequences all lie in one group keeps them together
+#' and moves as a whole, its group label shuffled among the other such
+#' actors; an actor with sequences in several groups (a within-actor design,
+#' such as pre and post sessions of each student) has its labels shuffled
+#' among its own sequences only, so it keeps its number of sequences in each
+#' group. Mixed designs combine the two. Use it whenever the groups are made
+#' of different actors; for groups within actors it costs little. The
+#' observed counts, proportions and residuals do not change; only the
+#' p-values and effect sizes do. Sequences with a missing group keep it.
+#' With few actors there are few distinct ways to shuffle them, and a
+#' warning of class `nestimate_few_actors` is raised when no p-value could
+#' fall below 0.05.
 #'
-#' @return An object of class \code{"net_sequence_comparison"} containing:
+#' Several columns, outermost first (`actor = c("Group", "Student")`), are
+#' nested levels, the unit at each level being the combination of its column
+#' with the ones before it. The labels are then shuffled at the level where
+#' they are assigned, within the units above it, as in [permutation()]: units
+#' whose sequences all lie in one group exchange their labels with the other
+#' such units of the same parent (all top-level units at the first level),
+#' each moving whole; a unit with sequences in several groups is opened at
+#' the next level, and inside such a unit of the last level single sequences
+#' exchange labels. One column runs exactly the one-level scheme above.
+#'
+#' @param x The sequences:
+#' * a `netobject_group`, from [build_network()] with `group` or from a clustering, whose groups are compared;
+#' * a `netobject`, `tna` model or `cograph_network` built from sequences;
+#' * a wide data frame with numbered position columns, as in [build_network()], or a character matrix, one row per sequence;
+#' * a `group_tna`, read as the group of networks it converts to (see [as_netobject()]).
+#' 
+#' Every input except a `netobject_group` needs `group`. One-hot data, association networks and data frames with extra columns raise `nestimate_bad_input`. With `actor`, a tna model must keep its metadata, as one built with `tna::prepare_data()` does. For `print()` and `plot()`: a `sequence_compare()` result.
+#' @param group The group of each sequence: the name of a column of a data
+#'   frame or matrix `x` (that column is then not read as a position), or a
+#'   vector with one label per sequence. Ignored for a `netobject_group`;
+#'   required otherwise. At least two groups are needed. Sequences with a
+#'   missing group are left out of the counts with a warning of class
+#'   `nestimate_missing_group`. Default `NULL`.
+#' @param sub The pattern lengths to count, positive whole numbers.
+#'   Lengths longer than the sequences are dropped, and an error is raised
+#'   when none remains. Default `3:5`.
+#' @param min_freq The smallest count a pattern must reach in every group
+#'   to be kept, a positive whole number; when no pattern of any length
+#'   reaches it, an error is raised. Default `5`.
+#' @param test The inference: `"permutation"` (default), `"chisq"` or
+#'   `"none"`; see *Details*.
+#' @param iter The number of permutations for `test = "permutation"`, a
+#'   positive whole number; ignored otherwise. With `iter = 1` the effect size is undefined, and a warning says so. Default `1000`.
+#' @param adjust The p-value adjustment, any method of [stats::p.adjust()]
+#'   (`"holm"`, `"hochberg"`, `"hommel"`, `"bonferroni"`, `"BH"`, `"BY"`,
+#'   `"fdr"` or `"none"`). Default `"fdr"` (Benjamini-Hochberg).
+#' @param actor The column identifying the actor each sequence belongs to,
+#'   or several columns for nested levels, outermost first
+#'   (`c("Group", "Student")`); see *Nested data and actor*. With several
+#'   levels, labels are shuffled at the level where they are assigned,
+#'   within the units above it, and `n_actors` counts the innermost level.
+#'   For a `netobject_group`, `netobject` or `tna` model the columns are
+#'   looked up in the network's `$metadata` (for example the `Group` column
+#'   kept by [build_network()] when students are nested in teams); for a
+#'   data frame or matrix `x`, they are columns of `x`, which are then not
+#'   read as positions. Only used with `test = "permutation"`; with
+#'   `"chisq"` or `"none"` it is ignored with a warning of class
+#'   `nestimate_ignored_argument`. Duplicated, missing or empty names, and
+#'   levels that are not nested outermost first (a level that adds no units
+#'   below the one before it), raise an error of class
+#'   `nestimate_bad_actor`; a column that is absent or has missing values,
+#'   `nestimate_actor_missing`; a column that does not give one id per
+#'   sequence, `nestimate_actor_misaligned`. Default `NULL`: every sequence
+#'   is shuffled on its own.
+#'
+#' @return A `net_sequence_comparison` object. `print()` shows the numbers
+#'   of patterns and groups, the settings and the first `n` patterns, one
+#'   row per pattern and group, rounded, and returns its input invisibly;
+#'   `summary()` returns the pattern table, a data frame with one row per
+#'   pattern (`format = "long"`: one row per pattern and group); `plot()`
+#'   draws the residuals of the top patterns (see *Plot styles*). The object
+#'   holds:
 #' \describe{
-#'   \item{patterns}{Tidy data.frame, one row per retained k-gram pattern.
-#'     Always present: \code{pattern}, \code{length}, and one
-#'     \code{freq_<group>}, \code{prop_<group>} and \code{resid_<group>}
-#'     column per group. If \code{test = "permutation"}: \code{effect_size},
-#'     \code{p_value}. If \code{test = "chisq"}: \code{statistic},
-#'     \code{p_value}. Rows are ordered by ascending adjusted \code{p_value}
-#'     when a test was run, and by descending maximum absolute residual
-#'     otherwise.}
-#'   \item{groups}{Character vector of group names, sorted.}
-#'   \item{n_patterns}{Integer. Number of rows in \code{patterns}, i.e. the
-#'     patterns meeting \code{min_freq} in every group.}
-#'   \item{params}{List of sub, min_freq, test, iter, adjust.}
+#'   \item{patterns}{The pattern table, one row per k-gram kept. Always:
+#'     `pattern`, `length`, and per group `freq_<group>` (the count),
+#'     `prop_<group>` (the count as a share of all k-grams of that length
+#'     in the group, rare ones included) and `resid_<group>` (the
+#'     standardised residual). With `test = "permutation"` also
+#'     `effect_size` and `p_value`; with `test = "chisq"`, `statistic` and
+#'     `p_value`. The p-values are adjusted. Rows are ordered by ascending
+#'     `p_value` (ties by the larger absolute effect size, or the larger
+#'     statistic) when a test
+#'     was run, and by descending largest absolute residual otherwise.}
+#'   \item{groups}{The group names, sorted.}
+#'   \item{n_patterns}{The number of rows of the pattern table: the
+#'     patterns that reach `min_freq` in every group.}
+#'   \item{params}{The settings used: `sub` (after dropping lengths longer
+#'     than the sequences), `min_freq`, `test`, `iter` and `adjust`; with
+#'     `actor` and `test = "permutation"` also `actor` (the column name),
+#'     `n_actors` (the number of distinct actors among the sequences with a
+#'     group) and `design` (`"between"` when every actor lies in one group,
+#'     `"within"` when every actor lies in several, `"mixed"` otherwise).
+#'     With several `actor` levels, `n_actors` counts the innermost level,
+#'     `design` reads `"<level>: <design> (<n> actors)"` for every level,
+#'     and `actor_levels` is a data frame with one row per level: `level`,
+#'     `n_actors`, `n_pure` and `n_crossed` (the units the shuffle met at
+#'     that level, inside crossed units above, in one group or in several)
+#'     and `design` (`"not opened"` when no unit above was crossed).}
 #' }
 #'
 #' @references
+#' Anderson, M. J., & ter Braak, C. J. F. (2003). Permutation tests for
+#' multi-factorial analysis of variance. \emph{Journal of Statistical
+#' Computation and Simulation}, 73(2), 85-113. (the `actor` shuffle)
+#'
+#' Good, P. (2005). \emph{Permutation, Parametric, and Bootstrap Tests of
+#' Hypotheses} (3rd ed.). Springer. (the `actor` shuffle)
+#'
 #' Haberman, S. J. (1973). The analysis of residuals in cross-classified
-#' tables. \emph{Biometrics}, 29(1), 205--220. (standardized residuals)
+#' tables. \emph{Biometrics}, 29(1), 205--220. (standardised residuals)
 #'
 #' Benjamini, Y. & Hochberg, Y. (1995). Controlling the false discovery rate.
 #' \emph{Journal of the Royal Statistical Society B}, 57(1), 289--300.
@@ -92,6 +211,15 @@ utils::globalVariables(c(
 #' grp <- rep(c("X", "Y"), 30)
 #' net <- build_network(seqs, method = "relative")
 #' res <- sequence_compare(net, group = grp, sub = 2:3, test = "chisq")
+#' \donttest{
+#' # Students are nested in teams, and Achiever is a team-level label:
+#' # shuffle whole teams, not single students
+#' net <- build_network(group_regulation_long, method = "relative",
+#'                      actor = "Actor", action = "Action", time = "Time",
+#'                      group = "Achiever")
+#' set.seed(1)
+#' sequence_compare(net, sub = 2, iter = 20, actor = "Group")
+#' }
 #'
 #' @importFrom data.table data.table rbindlist setDT setorderv
 #' @importFrom stats p.adjust sd chisq.test
@@ -99,44 +227,83 @@ utils::globalVariables(c(
 sequence_compare <- function(x, group = NULL, sub = 3:5,
                              min_freq = 5L,
                              test = c("permutation", "chisq", "none"),
-                             iter = 1000L, adjust = "fdr") {
+                             iter = 1000L, adjust = "fdr", actor = NULL) {
 
   test <- match.arg(test)
+  .check_permutation_block(actor, paired = FALSE)
+  use_actor <- !is.null(actor) && identical(test, "permutation")
+  if (use_actor && (.is_tna(x) || inherits(x, "group_tna"))) {
+    # rebuilt with the metadata the model keeps, where `actor` is read
+    x <- .tna_input(x, "sequence_compare()", need_data = TRUE, actor = actor)
+  }
+  if (!is.null(actor) && !use_actor) {
+    warning(warningCondition(
+      sprintf(paste0("`actor` is used only by test = \"permutation\" and is ",
+                     "ignored with test = \"%s\"."), test),
+      class = "nestimate_ignored_argument", call = NULL))
+  }
+  positive_whole <- function(z, scalar = TRUE) {
+    is.numeric(z) && length(z) >= 1L && (!scalar || length(z) == 1L) &&
+      all(is.finite(z)) && all(z >= 1 & z <= .Machine$integer.max) &&
+      all(z == floor(z))
+  }
+  .assert(
+    "`sub` must be one or more pattern lengths of 1 or more" =
+      positive_whole(sub, scalar = FALSE),
+    "`min_freq` must be a whole number of 1 or more" = positive_whole(min_freq),
+    "`iter` must be a whole number of 1 or more" = positive_whole(iter)
+  )
   min_freq <- as.integer(min_freq)
   iter <- as.integer(iter)
   sub <- as.integer(sub)
-  stopifnot(
-    length(sub) >= 1L, all(sub >= 1L),
-    min_freq >= 1L,
-    iter >= 1L
-  )
+  if (identical(test, "permutation") && isTRUE(all(iter < 2L))) {
+    warning(warningCondition(
+      "`iter = 1` gives no effect size (NA): it needs at least two permutations.",
+      class = "nestimate_undefined_effect_size", call = NULL))
+  }
   adjust <- match.arg(adjust, stats::p.adjust.methods)
 
   # ---- Extract sequences and group labels ----
-  parsed <- .cs_parse_input(x, group)
+  parsed <- .cs_parse_input(x, group, actor = actor, actor_ids = use_actor)
   seq_mat <- parsed$seq_mat
   group_vec <- parsed$group
+  n_no_group <- sum(is.na(group_vec))
+  if (n_no_group > 0L) {
+    warning(warningCondition(
+      sprintf(paste0("%d of %d sequences have a missing group and are left ",
+                     "out of the counts."), n_no_group, length(group_vec)),
+      class = "nestimate_missing_group", call = NULL))
+  }
   groups <- sort(unique(group_vec))
   n_groups <- length(groups)
-  stopifnot("Need at least 2 groups" = n_groups >= 2L)
+  .assert("Need at least 2 groups" = n_groups >= 2L)
 
   n <- nrow(seq_mat)
+  labelled <- which(!is.na(group_vec))
   p <- ncol(seq_mat)
   sub <- sub[sub <= p]
-  stopifnot("No valid pattern lengths (sub > sequence length)" = length(sub) >= 1L)
+  .assert("No valid pattern lengths (sub > sequence length)" = length(sub) >= 1L)
 
   pat_list <- .cs_extract_patterns(seq_mat, sub)
+
+  # Blocked scheme (see the Nested data section): built once, only with actor
+  # Several actor columns are nested levels (.nested_design() in
+  # R/permutation_test.R); one column keeps the one-level scheme and its draws.
+  nested <- use_actor && length(actor) > 1L
+  design <- if (nested) {
+    .nested_design(parsed$actor, group_vec, actor, alpha = 0.05)
+  } else if (use_actor) {
+    .cs_actor_design(parsed$actor, group_vec, actor, alpha = 0.05)
+  }
 
   group_idx <- lapply(groups, function(g) which(group_vec == g))
   names(group_idx) <- groups
 
-  row_list <- list()
-
-  for (si in seq_along(sub)) {
+  row_list <- lapply(seq_along(sub), function(si) {
     k <- sub[si]
     pat_mat <- pat_list[[si]]
     unique_pats <- sort(unique(pat_mat[nzchar(pat_mat)]))
-    if (!length(unique_pats)) next
+    if (!length(unique_pats)) return(NULL)
 
     counts_all <- vapply(groups, function(g) {
       vals <- pat_mat[, group_idx[[g]], drop = FALSE]
@@ -149,11 +316,11 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
 
     total_by_group <- colSums(counts_all)
     N_grand <- sum(total_by_group)
-    if (N_grand == 0) next
+    if (N_grand == 0) return(NULL)
 
     # min_freq filter: every group must meet threshold
     keep <- apply(counts_all, 1, min) >= min_freq
-    if (!any(keep)) next
+    if (!any(keep)) return(NULL)
     counts <- counts_all[keep, , drop = FALSE]
     kept_pats <- rownames(counts)
     n_pat <- nrow(counts)
@@ -169,12 +336,10 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
     col_props <- total_by_group / N_grand
     row_sums <- rowSums(counts)
     row_props <- row_sums / N_grand
-    for (i in seq_len(n_pat)) {
-      row1 <- counts[i, ]
-      exp1 <- row_sums[i] * col_props
-      denom <- sqrt(exp1 * (1 - row_props[i]) * (1 - col_props))
-      resids[i, ] <- (row1 - exp1) / denom
-    }
+    expected <- outer(row_sums, col_props)
+    denom <- sqrt(expected * (1 - row_props) *
+                    rep(1 - col_props, each = n_pat))
+    resids[] <- (counts - expected) / denom
     resids[!is.finite(resids)] <- 0
 
     freq_df  <- as.data.frame(counts, stringsAsFactors = FALSE)
@@ -189,25 +354,36 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
 
     # ---- Inference ----
     if (test == "chisq") {
-      stat_vec <- numeric(n_pat)
-      p_vec <- numeric(n_pat)
-      for (i in seq_len(n_pat)) {
+      chi <- vapply(seq_len(n_pat), function(i) {
         row1 <- counts[i, ]
         row2 <- total_by_group - row1
         tab <- rbind(row1, row2)
         ch <- suppressWarnings(stats::chisq.test(tab))
-        stat_vec[i] <- unname(ch$statistic)
-        p_vec[i] <- ch$p.value
-      }
-      rows$statistic <- stat_vec
-      rows$p_value <- p_vec
+        c(unname(ch$statistic), ch$p.value)
+      }, numeric(2L))
+      rows$statistic <- chi[1L, ]
+      rows$p_value <- chi[2L, ]
     } else if (test == "permutation") {
-      stat_obs <- .cs_pattern_statistic(counts)
+      # The statistic of a pattern is computed on the table of every pattern
+      # of this length, kept or not, so its group margins do not depend on
+      # which patterns the observed labels let through the min_freq filter;
+      # only the reported rows are subset.
+      stat_obs <- .cs_pattern_statistic(counts_all)[keep]
       stat_perm <- matrix(0, nrow = n_pat, ncol = iter)
       stat_ge <- integer(n_pat)
 
+      # A loop on purpose: one permutation at a time keeps a single
+      # patterns-by-groups table in memory, not iter of them.
       for (it in seq_len(iter)) {
-        perm_group <- group_vec[sample(n)]
+        perm_group <- if (is.null(design)) {
+          shuffled <- group_vec
+          shuffled[labelled] <- group_vec[labelled[sample.int(length(labelled))]]
+          shuffled
+        } else if (nested) {
+          .nested_permute(design)
+        } else {
+          .cs_actor_permute(design)
+        }
         perm_idx <- lapply(groups, function(g) which(perm_group == g))
         perm_counts_all <- vapply(seq_along(groups), function(gi) {
           vals <- pat_mat[, perm_idx[[gi]], drop = FALSE]
@@ -217,9 +393,7 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
         if (!is.matrix(perm_counts_all)) {
           perm_counts_all <- matrix(perm_counts_all, ncol = n_groups)
         }
-        rownames(perm_counts_all) <- unique_pats
-        perm_counts <- perm_counts_all[kept_pats, , drop = FALSE]
-        stat_perm[, it] <- .cs_pattern_statistic(perm_counts)
+        stat_perm[, it] <- .cs_pattern_statistic(perm_counts_all)[keep]
         stat_ge <- stat_ge + (stat_perm[, it] >= stat_obs)
       }
 
@@ -231,12 +405,14 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
     }
     # test == "none" adds nothing
 
-    row_list[[length(row_list) + 1L]] <- rows
-  }
+    rows
+  })
+  row_list <- Filter(Negate(is.null), row_list)
 
   if (!length(row_list)) {
-    stop(sprintf("No patterns with min_freq >= %d in all groups.", min_freq),
-         call. = FALSE)
+    stop(errorCondition(
+      sprintf("No patterns with min_freq >= %d in all groups.", min_freq),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   results <- rbindlist(row_list)
@@ -260,35 +436,49 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
   }
   rownames(results) <- NULL
 
+  params <- list(sub = sub, min_freq = min_freq,
+                 test = test, iter = iter, adjust = adjust)
+  if (nested) {
+    params <- c(params, list(actor = actor, n_actors = design$n_blocks,
+                             design = design$design_label,
+                             actor_levels = design$levels))
+  } else if (!is.null(design)) {
+    params <- c(params, list(actor = actor, n_actors = design$n_actors,
+                             design = design$design))
+  }
+
+  # the shape htna (CRAN) reads: a list with `$patterns` one row per pattern
   structure(list(
     patterns   = as.data.frame(results, stringsAsFactors = FALSE),
     groups     = groups,
     n_patterns = nrow(results),
-    params     = list(sub = sub, min_freq = min_freq,
-                      test = test, iter = iter, adjust = adjust)
+    params     = params
   ), class = "net_sequence_comparison")
 }
 
 
 # ---- Input parsing ----
 
+# `actor` names the actor column, set aside from the positions of a data
+# frame or matrix whenever it is given; the ids themselves (one per row of
+# `seq_mat`, returned as `actor`) are resolved only when `actor_ids` is TRUE.
 #' @noRd
-.cs_parse_input <- function(x, group) {
+.cs_parse_input <- function(x, group, actor = NULL, actor_ids = FALSE) {
+  # a group_tna is read as the group of networks it converts to; a single
+  # tna model has its own branch below
+  if (inherits(x, "group_tna")) {
+    x <- .tna_input(x, "sequence_compare()", need_data = TRUE)
+  }
   # netobject_group: each element has $data
   if (inherits(x, "netobject_group")) {
+    .refuse_onehot_network(x, "sequence_compare()")
     group_names <- names(x)
     mats <- lapply(seq_along(x), function(i) {
-      d <- x[[i]]$data
-      if (is.null(d)) stop("netobject_group element has no $data.", call. = FALSE)
-      m <- as.matrix(as.data.frame(d, stringsAsFactors = FALSE))
-      # Decode integer-encoded data
-      lbl <- rownames(x[[i]]$weights)
-      if (!is.null(lbl) && length(lbl) > 0L &&
-          (is.integer(m[, 1]) || is.numeric(m[, 1]))) {
-        storage.mode(m) <- "character"
-        m[] <- lbl[as.integer(m)]
-      }
-      m
+      d <- .coerce_sequence_input(x[[i]])
+      if (is.null(d)) stop(errorCondition(
+        "netobject_group element has no $data.",
+        class = "nestimate_bad_input", call = NULL))
+      .cs_as_char_matrix(d)
     })
     # Align column count
     max_cols <- max(vapply(mats, ncol, integer(1)))
@@ -300,49 +490,192 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
     })
     seq_mat <- do.call(rbind, mats)
     group_vec <- rep(group_names, vapply(mats, nrow, integer(1)))
-    return(list(seq_mat = seq_mat, group = group_vec))
+    group_ids <- function(col) {
+      unlist(lapply(seq_along(x), function(i) {
+        .permutation_block_ids(x[[i]], col, nrow(mats[[i]]),
+                               sprintf("group '%s'", group_names[i]))
+      }), use.names = FALSE)
+    }
+    # several actor columns (nested levels): one id vector per level
+    ids <- if (actor_ids) {
+      if (length(actor) == 1L) group_ids(actor) else lapply(actor, group_ids)
+    }
+    return(list(seq_mat = seq_mat, group = group_vec, actor = ids))
   }
 
   # netobject or tna: extract $data
+  drop_actor <- FALSE
   if (inherits(x, "tna") || inherits(x, "netobject") ||
       inherits(x, "cograph_network")) {
-    if (inherits(x, "cograph_network") && !inherits(x, "netobject")) {
-      x <- .as_netobject(x)
+    .refuse_onehot_network(x, "sequence_compare()")
+    d <- .coerce_sequence_input(x)
+    if (is.null(d)) {
+      stop(errorCondition("Object has no $data.",
+                          class = "nestimate_bad_input", call = NULL))
     }
-    if (inherits(x, "tna")) {
-      d <- x$data
-      lbl <- x$labels
-    } else {
-      d <- x$data
-      lbl <- rownames(x$weights)
-    }
-    if (is.null(d)) stop("Object has no $data.", call. = FALSE)
-    seq_mat <- as.matrix(as.data.frame(d, stringsAsFactors = FALSE))
-    if (!is.null(lbl) && length(lbl) > 0L &&
-        (is.integer(seq_mat[, 1]) || is.numeric(seq_mat[, 1]))) {
-      storage.mode(seq_mat) <- "character"
-      seq_mat[] <- lbl[as.integer(seq_mat)]
+    seq_mat <- .cs_as_char_matrix(d)
+    ids <- if (actor_ids) {
+      if (length(actor) == 1L) {
+        .permutation_block_ids(x, actor, nrow(seq_mat), "x")
+      } else {
+        lapply(actor, function(col) {
+          .permutation_block_ids(x, col, nrow(seq_mat), "x")
+        })
+      }
     }
   } else if (is.data.frame(x) || is.matrix(x)) {
-    seq_mat <- as.matrix(as.data.frame(x, stringsAsFactors = FALSE))
+    # read first, so an absent actor column is named as such
+    ids <- if (actor_ids) {
+      if (length(actor) == 1L) .cs_frame_actor_ids(x, actor) else
+        lapply(actor, function(col) .cs_frame_actor_ids(x, col))
+    }
+    if (is.data.frame(x)) {
+      taken <- if (is.character(group) && length(group) == 1L) group
+      .refuse_undeclared_roles(x, "sequence_compare()",
+                               taken = c(taken, actor),
+                               via_network = TRUE, whole_frame = TRUE)
+    }
+    .refuse_binary_matrix(x, "sequence_compare()")
+    seq_mat <- .cs_as_char_matrix(x)
+    # the actor column is set aside after the group is read, which may be it
+    drop_actor <- !is.null(actor) && any(actor %in% colnames(seq_mat))
   } else {
-    stop("x must be a netobject_group, netobject, tna, data.frame, or matrix.",
-         call. = FALSE)
+    stop(errorCondition(
+      "x must be a netobject_group, netobject, tna, data.frame, or matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # Resolve group
   if (is.null(group)) {
-    stop("'group' is required when x is not a netobject_group.", call. = FALSE)
+    stop(errorCondition("'group' is required when x is not a netobject_group.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   if (length(group) == 1L && is.character(group) && group %in% colnames(seq_mat)) {
     group_vec <- seq_mat[, group]
     seq_mat <- seq_mat[, colnames(seq_mat) != group, drop = FALSE]
   } else {
-    stopifnot("'group' length must match nrow(x)" = length(group) == nrow(seq_mat))
+    .assert("'group' length must match nrow(x)" = length(group) == nrow(seq_mat))
     group_vec <- as.character(group)
   }
+  if (drop_actor && any(actor %in% colnames(seq_mat))) {
+    seq_mat <- seq_mat[, !colnames(seq_mat) %in% actor, drop = FALSE]
+  }
 
-  list(seq_mat = seq_mat, group = group_vec)
+  list(seq_mat = seq_mat, group = group_vec, actor = ids)
+}
+
+# A data frame or matrix of sequences as a character matrix, converting each
+# column on its own: as.matrix() on a data frame formats a numeric column to
+# a common width (1 and 10 become " 1" and "10"), so the same state would be
+# spelled differently in two groups.
+#' @noRd
+.cs_as_char_matrix <- function(d) {
+  d <- as.data.frame(d, stringsAsFactors = FALSE)
+  matrix(unlist(lapply(d, as.character), use.names = FALSE),
+         nrow = nrow(d), ncol = ncol(d),
+         dimnames = list(NULL, names(d)))
+}
+
+# The actor id of every row of a data frame or matrix `x`, from its column
+# `actor`, as character.
+#' @noRd
+.cs_frame_actor_ids <- function(x, actor) {
+  if (!actor %in% colnames(x)) {
+    stop(errorCondition(
+      sprintf("`actor = \"%s\"` is not a column of x.", actor),
+      class = "nestimate_actor_missing", call = NULL))
+  }
+  ids <- if (is.data.frame(x)) x[[actor]] else x[, actor]
+  if (anyNA(ids)) {
+    stop(errorCondition(
+      sprintf("`actor = \"%s\"` has %d missing values in x.",
+              actor, sum(is.na(ids))),
+      class = "nestimate_actor_missing", call = NULL))
+  }
+  as.character(ids)
+}
+
+
+# ---- Blocked (actor-level) permutation for two or more groups ----
+
+# The multi-group analogue of .block_design() in R/permutation_test.R. Rows
+# with a missing group take no part and keep NA. An actor whose sequences
+# all lie in one group is "pure": the pure actors' labels are shuffled among
+# them, each actor keeping its sequences together. An actor with sequences in
+# several groups is "crossed": its labels are shuffled among its own rows, so
+# it keeps its number of sequences per group. Warns when the scheme has too
+# few distinct arrangements for any p-value to fall below `alpha`.
+#' @noRd
+.cs_actor_design <- function(actor_ids, group_vec, actor, alpha = 0.05,
+                             warn = TRUE) {
+  used <- which(!is.na(group_vec))
+  ids <- actor_ids[used]
+  grp <- group_vec[used]
+  n_labels <- tapply(grp, ids, function(g) length(unique(g)))
+  is_pure <- n_labels == 1L
+  pure <- names(n_labels)[is_pure]
+  crossed <- names(n_labels)[!is_pure]
+
+  pure_rows <- used[ids %in% pure]
+  first_label <- tapply(grp, ids, function(g) g[[1L]])
+  pure_label <- unname(first_label[pure])
+  crossed_rows <- used[ids %in% crossed]
+  crossed_block <- actor_ids[crossed_rows]
+
+  # log number of distinct label arrangements: a multinomial coefficient over
+  # the pure actors' labels, and one over each crossed actor's rows
+  log_multinomial <- function(labels) {
+    lfactorial(length(labels)) - sum(lfactorial(table(labels)))
+  }
+  log_arrangements <- log_multinomial(pure_label) +
+    sum(vapply(split(group_vec[crossed_rows], crossed_block),
+               log_multinomial, numeric(1L)))
+  if (warn && log_arrangements < log(1 / alpha)) {
+    warning(warningCondition(
+      sprintf(paste0("`actor = \"%s\"` allows only %d distinct permutations, ",
+                     "so the exact test cannot give a p-value below %.3g ",
+                     "(alpha = %g); a Monte Carlo p-value falls below it only ",
+                     "by chance. More actors are needed for this test to ",
+                     "detect anything."),
+              actor, as.integer(round(exp(log_arrangements))),
+              exp(-log_arrangements), alpha),
+      class = "nestimate_few_actors", call = NULL))
+  }
+
+  list(
+    group = group_vec,
+    pure_rows = pure_rows,
+    pure_index = match(actor_ids[pure_rows], pure),
+    pure_label = pure_label,
+    crossed_rows = crossed_rows,
+    crossed_block = crossed_block,
+    crossed_sorted = crossed_rows[order(crossed_block)],
+    n_actors = length(n_labels),
+    n_pure = length(pure),
+    n_crossed = length(crossed),
+    design = if (length(crossed) == 0L) "between"
+             else if (length(pure) == 0L) "within" else "mixed",
+    log_arrangements = log_arrangements
+  )
+}
+
+# One blocked permutation of the group labels, as a vector aligned with the
+# rows (NA where the group is missing).
+#' @noRd
+.cs_actor_permute <- function(design) {
+  perm_group <- design$group
+  if (length(design$pure_label) > 1L) {
+    shuffled <- design$pure_label[sample.int(length(design$pure_label))]
+    perm_group[design$pure_rows] <- shuffled[design$pure_index]
+  }
+  if (length(design$crossed_rows) > 0L) {
+    # rows grouped by actor in random within-actor order receive the
+    # actor-grouped original labels: a uniform shuffle inside each actor
+    target <- design$crossed_rows[order(design$crossed_block,
+                                        stats::runif(length(design$crossed_rows)))]
+    perm_group[target] <- design$group[design$crossed_sorted]
+  }
+  perm_group
 }
 
 
@@ -360,17 +693,17 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
       return(matrix("", nrow = 0, ncol = n))
     }
     # Build pattern strings for each position x sequence
-    out <- matrix("", nrow = n_pos, ncol = n)
-    for (i in seq_len(n_pos)) {
+    pats <- lapply(seq_len(n_pos), function(i) {
       idx <- i:(i + k - 1L)
       has_na <- rowSums(mis[, idx, drop = FALSE]) > 0L
       cols <- m[, idx, drop = FALSE]
       pat <- do.call(paste, c(as.data.frame(cols, stringsAsFactors = FALSE),
                               list(sep = "->")))
       pat[has_na] <- ""
-      out[i, ] <- pat
-    }
-    out
+      pat
+    })
+    matrix(unlist(pats, use.names = FALSE), nrow = n_pos, ncol = n,
+           byrow = TRUE)
   })
 }
 
@@ -392,38 +725,76 @@ sequence_compare <- function(x, group = NULL, sub = 3:5,
 # ---- S3 Methods ----
 
 #' @rdname sequence_compare
-#' @param ... In \code{plot.net_sequence_comparison()}, \code{print.net_sequence_comparison()} and \code{summary.net_sequence_comparison()}: Additional arguments (ignored).
-#' @param object For the \code{summary()} method: an object of class \code{net_sequence_comparison}.
-#' @param top_n Integer. Show top N patterns. Default: 10.
-#' @param style Character. \code{"auto"} (default) draws the back-to-back pyramid for exactly 2 groups and the heatmap for any other number; \code{"pyramid"} and \code{"heatmap"} force a specific style.
-#' @param sort Character. \code{"statistic"} (default) ranks patterns by test statistic or residual magnitude. \code{"frequency"} ranks by total occurrence count across all groups.
-#' @param alpha Numeric. Significance threshold for p-value display in the pyramid: patterns with \code{p_value < alpha} are starred and drawn in bold dark text, the rest stay plain grey. Default: 0.05.
-#' @param show_residuals Logical. If \code{TRUE}, print the standardized residual value inside each pyramid bar. Default: \code{FALSE}. Ignored for the heatmap (which always shows residuals).
-#' @return In \code{print.net_sequence_comparison()}: The input object, invisibly.
-#' @return In \code{summary.net_sequence_comparison()}: The \code{patterns} data.frame: tidy, one row per k-gram pattern, with a frequency, proportion and standardized-residual column per group, and the test columns when \code{test} was not \code{"none"}.
-#' @return In \code{plot.net_sequence_comparison()}: The drawn \code{ggplot} object, invisibly (the plot is also printed). \code{NULL}, invisibly, when the object holds no patterns.
+#' @param ... Not used.
+#' @param object For the `summary()` method: a `net_sequence_comparison`.
+#' @param format For `summary()`: `"wide"` (default), the pattern table,
+#'   one row per pattern with a `freq_`, `prop_` and `resid_` column per
+#'   group; `"long"`, one row per pattern and group, with columns `pattern`,
+#'   `length`, `group`, `count`, `proportion`, `residual` and the pattern's
+#'   `effect_size` (or `statistic`) and `p_value`.
+#' @param n For `print()`: the number of patterns shown, the first ones of
+#'   the pattern table. Default `10`.
+#' @param digits For `print()`: the decimals of the counts' shares,
+#'   residuals and effect sizes. Default `2`; p-values show 3 significant
+#'   digits.
+#' @param top_n For `plot()`: the number of patterns drawn, the first ones
+#'   after ranking by `sort`. Default `10`.
+#' @param style For `plot()`: `"auto"` (default) draws the back-to-back
+#'   pyramid for exactly 2 groups and the heatmap for any other number;
+#'   `"pyramid"` and `"heatmap"` force one. `"pyramid"` with other than 2
+#'   groups raises an error.
+#' @param sort For `plot()`: how to pick and order the patterns.
+#'   `"statistic"` (default) ranks them by the absolute effect size after a
+#'   permutation test, by the chi-square statistic after a chi-square test,
+#'   and by the largest absolute residual without a test. `"frequency"`
+#'   ranks them by their total count across the groups.
+#' @param alpha For the pyramid: the significance level for the p-value
+#'   labels. Patterns with `p_value < alpha` are starred and drawn in bold
+#'   dark text, the rest in plain grey. Default `0.05`. The heatmap and a
+#'   comparison without a test ignore it.
+#' @param show_residuals For the pyramid: whether to print each bar's
+#'   standardised residual inside it. Default `FALSE`. The heatmap always
+#'   prints the residuals.
 #' @export
-print.net_sequence_comparison <- function(x, ...) {
+print.net_sequence_comparison <- function(x, n = 10L, digits = 2L, ...) {
+  .check_print_args(n, digits)
+  params <- x$params
+  groups <- x$groups
+  n_patterns <- x$n_patterns
   cat(sprintf("Sequence Comparison  [%d patterns | %d groups: %s]\n",
-              x$n_patterns, length(x$groups), paste(x$groups, collapse = ", ")))
+              n_patterns, length(groups), paste(groups, collapse = ", ")))
   cat(sprintf("  Lengths: %s  |  min_freq: %d",
-              paste(x$params$sub, collapse = ", "), x$params$min_freq))
-  test <- x$params$test
+              paste(params$sub, collapse = ", "), params$min_freq))
+  test <- params$test
   if (identical(test, "permutation")) {
-    cat(sprintf("  |  permutation: %d iter (%s)",
-                x$params$iter, x$params$adjust))
+    cat(sprintf("  |  permutation: %d iter (%s)", params$iter, params$adjust))
+    if (length(params$actor) == 1L) {
+      cat(sprintf(", actor: %s (%d actors, %s)", params$actor,
+                  params$n_actors, params$design))
+    } else if (length(params$actor) > 1L) {
+      cat(sprintf(", actor: %s", params$design))
+    }
   } else if (identical(test, "chisq")) {
-    cat(sprintf("  |  chi-square  (%s)", x$params$adjust))
+    cat(sprintf("  |  chi-square  (%s)", params$adjust))
   }
   cat("\n")
+  if (n_patterns == 0L) return(invisible(x))
 
-  if (x$n_patterns > 0) {
-    top <- utils::head(x$patterns, 10)
-    cat("\n")
-    print(top, row.names = FALSE)
-    if (x$n_patterns > 10) {
-      cat(sprintf("  ... and %d more patterns\n", x$n_patterns - 10))
-    }
+  table <- summary(x, format = "long")
+  shown_patterns <- utils::head(unique(table$pattern), n)
+  top <- table[table$pattern %in% shown_patterns, , drop = FALSE]
+  # display only: the length is read off the pattern, short headers fit
+  # the console; summary() keeps the full names
+  top$length <- NULL
+  short <- c(proportion = "prop", residual = "resid",
+             effect_size = "effect", statistic = "stat", p_value = "p")
+  hit <- names(top) %in% names(short)
+  names(top)[hit] <- short[names(top)[hit]]
+  cat("\n")
+  .print_result_rows(top, digits, p_cols = c("p_value", "p"))
+  if (n_patterns > n) {
+    cat(sprintf("  ... and %d more patterns (%d rows); summary() returns them all\n",
+                n_patterns - n, nrow(table) - nrow(top)))
   }
   invisible(x)
 }
@@ -431,26 +802,77 @@ print.net_sequence_comparison <- function(x, ...) {
 
 #' @rdname sequence_compare
 #' @export
-summary.net_sequence_comparison <- function(object, ...) {
+summary.net_sequence_comparison <- function(object,
+                                            format = c("wide", "long"), ...) {
+  format <- match.arg(format)
+  if (identical(format, "long")) {
+    return(.sc_long(object$patterns, object$groups))
+  }
   object$patterns
 }
 
 
+
+
+
+
+
+#' One row per pattern and group
+#'
+#' @param patterns The wide pattern table: `pattern`, `length`, per group
+#'   `freq_<group>`, `prop_<group>`, `resid_<group>`, then the test columns.
+#' @param groups The group names, in the order of its columns.
+#' @return A data frame with columns `pattern`, `length`, `group`, `count`,
+#'   `proportion`, `residual`, then the per-pattern test columns
+#'   (`effect_size`, `statistic`, `p_value`) that the table holds. Rows keep
+#'   the pattern order of `patterns`, groups in `groups` order within each.
+#' @noRd
+.sc_long <- function(patterns, groups) {
+  n_pat <- nrow(patterns)
+  n_grp <- length(groups)
+  row_id <- rep(seq_len(n_pat), each = n_grp)
+  group_id <- rep(seq_len(n_grp), times = n_pat)
+  pick <- function(prefix) {
+    block <- as.matrix(patterns[paste0(prefix, groups)])
+    block[cbind(row_id, group_id)]
+  }
+  long <- data.frame(
+    pattern    = patterns$pattern[row_id],
+    length     = patterns$length[row_id],
+    group      = groups[group_id],
+    count      = pick("freq_"),
+    proportion = pick("prop_"),
+    residual   = pick("resid_"),
+    stringsAsFactors = FALSE
+  )
+  test_cols <- intersect(c("effect_size", "statistic", "p_value"),
+                         names(patterns))
+  long[test_cols] <- lapply(patterns[test_cols], `[`, row_id)
+  stopifnot(nrow(long) == n_pat * n_grp)
+  long
+}
+
+
+
+
 #' @rdname sequence_compare
 #' @section Plot styles:
-#' Visualizes pattern-level standardized residuals across groups. Two styles
-#' are available, and \code{style = "auto"} (the default) picks between them
-#' by the number of groups:
+#' `plot()` draws the standardised residuals of the top `top_n` patterns,
+#' prints the plot and returns the `ggplot` invisibly (`NULL`, with a
+#' message, when there are no patterns). `style = "auto"` (the default)
+#' picks the style from the number of groups:
 #' \describe{
-#'   \item{\code{"pyramid"}}{Back-to-back bars of pattern proportions, shaded
-#'     by each side's standardized residual. Requires exactly 2 groups; an
-#'     explicit \code{style = "pyramid"} on any other number is an error.}
-#'   \item{\code{"heatmap"}}{One tile per (pattern, group) cell, colored by
-#'     standardized residual. Works for any number of groups.}
+#'   \item{\code{"pyramid"}}{Back-to-back bars of each pattern's proportion
+#'     in the two groups, each bar shaded by that group's standardised
+#'     residual (the colour saturates at plus or minus 3), with the
+#'     (adjusted) p-value in the gap between the bars when a test was run.
+#'     Needs exactly 2 groups.}
+#'   \item{\code{"heatmap"}}{One tile per pattern and group, coloured by
+#'     the standardised residual (the colour saturates at plus or minus 3)
+#'     and labelled with its value. Works for any number of groups.}
 #' }
-#' Residuals are read directly from the \code{resid_<group>} columns in
-#' \code{$patterns}, which are always populated regardless of the inference
-#' method chosen in \code{sequence_compare}.
+#' The residuals are filled whatever `test` was chosen, so both styles work
+#' after `test = "none"`.
 #' @import ggplot2
 #' @export
 plot.net_sequence_comparison <- function(x, top_n = 10L,
@@ -499,9 +921,12 @@ plot.net_sequence_comparison <- function(x, top_n = 10L,
 #' @noRd
 .sc_plot_pyramid <- function(pat, groups, alpha, show_residuals = FALSE) {
   if (length(groups) != 2L) {
-    stop("style = 'pyramid' requires exactly 2 groups; got ",
-         length(groups), ". Use style = 'heatmap' instead.",
-         call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "style = 'pyramid' requires exactly 2 groups; got ",
+        length(groups),
+        ". Use style = 'heatmap' instead."),
+      class = "nestimate_bad_input", call = NULL))
   }
   g1 <- groups[1]; g2 <- groups[2]
   prop1 <- paste0("prop_", g1); prop2 <- paste0("prop_", g2)
@@ -527,8 +952,9 @@ plot.net_sequence_comparison <- function(x, top_n = 10L,
 
   r_max <- max(abs(c(resid1, resid2)), na.rm = TRUE)
   x_max <- max(abs(c(pyramid$left, pyramid$right)), na.rm = TRUE)
-  gutter <- x_max * 0.06
   has_pval <- "p_value" %in% names(pat)
+  # the centre gap holds the p-values, so it is wider when they are shown
+  gutter <- x_max * if (has_pval) 0.12 else 0.06
   bar_hw <- 0.42
   y_num <- as.numeric(pyramid$pattern)
 
@@ -566,7 +992,11 @@ plot.net_sequence_comparison <- function(x, top_n = 10L,
   # Residual labels inside each bar (optional)
   if (show_residuals) {
     rect_df$x_center <- (rect_df$xmin + rect_df$xmax) / 2
-    rect_df$resid_label <- sprintf("%.2f", rect_df$resid)
+    # a residual is written only inside a bar wide enough to hold it; the
+    # count beside the bar is always shown
+    wide_enough <- (rect_df$xmax - rect_df$xmin) >= x_max * 0.2
+    rect_df$resid_label <- ifelse(wide_enough,
+                                  sprintf("%.2f", rect_df$resid), "")
     rect_df$text_color <- ifelse(abs(rect_df$resid) > r_max * 0.35,
                                   "white", "grey30")
   }
@@ -592,15 +1022,18 @@ plot.net_sequence_comparison <- function(x, top_n = 10L,
                 aes(x = 0, y = yidx, label = p_label),
                 size = 2.5, color = p_df$p_color, fontface = p_df$p_face)
     } +
-    scale_fill_gradient2(low = "#CB181D", mid = "white", high = "#2171B5",
+    scale_fill_gradient2(low = "#D33F6A", mid = "white", high = "#4A6FE3",
                          midpoint = 0, limits = c(-3, 3),
                          oob = scales::squish,
                          name = "Standardized\nresidual") +
     scale_y_continuous(breaks = y_num,
                        labels = as.character(pat$pattern)) +
     scale_x_continuous(
-      labels = function(x) format(abs(x), scientific = FALSE)
+      labels = function(x) format(abs(x), scientific = FALSE),
+      # room for the counts printed beyond the longest bars
+      expand = ggplot2::expansion(mult = 0.15)
     ) +
+    coord_cartesian(clip = "off") +
     labs(x = "Proportion", y = NULL,
          title = "Sequence Pattern Comparison",
          subtitle = paste0(g1, "  <<--    -->>  ", g2)) +
@@ -644,7 +1077,7 @@ plot.net_sequence_comparison <- function(x, top_n = 10L,
     geom_tile(color = "white") +
     geom_text(aes(label = sprintf("%.2f", resid)),
               color = "white", size = 5, fontface = "bold") +
-    scale_fill_gradient2(low = "#CB181D", mid = "white", high = "#2171B5",
+    scale_fill_gradient2(low = "#D33F6A", mid = "white", high = "#4A6FE3",
                          midpoint = 0, limits = c(-r_lim, r_lim),
                          oob = scales::squish,
                          name = "Standardized\nresidual") +

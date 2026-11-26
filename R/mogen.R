@@ -186,66 +186,202 @@
   as.integer(sum(pmax(row_nonzero - 1L, 0L)))
 }
 
+#' Order selected by sequential likelihood-ratio tests
+#'
+#' The largest order k >= 2 whose test against order k - 1 rejects at
+#' \code{alpha}, or 1 when none does: the first-order model is the null
+#' that the tests start from (Scholtes 2017; pathpy 2
+#' \code{MultiOrderModel.estimate_order}, which sets
+#' \code{max_accepted_order = 1} and tests \code{k in range(2, ...)}).
+#' Order 1 against order 0 is not tested, because the path-constrained
+#' first-order model does not nest the order-0 model.
+#'
+#' @param lrt_p p-values indexed by order 0..K (orders 0 and 1 are not
+#'   used).
+#' @param alpha Significance threshold.
+#' @return Integer order, at least 1.
+#' @noRd
+.mogen_lrt_order <- function(lrt_p, alpha) {
+  order <- seq_along(lrt_p) - 1L
+  rejected <- order[order >= 2L & !is.na(lrt_p) & lrt_p < alpha]
+  if (length(rejected)) as.integer(max(rejected)) else 1L
+}
+
+#' Path-based degrees of freedom of each layer (Scholtes 2017, Eq. 7)
+#'
+#' The parameters of an order-k layer are the transitions of every path of
+#' length k that the first-order topology allows, observed or not:
+#' \eqn{\mathbf{1}^\top A^k \mathbf{1}}, less one per k-order node with a
+#' possible successor (rows sum to one):
+#' \eqn{\mathbf{1}^\top A^{k-1} d}, with \eqn{d_j = 1} when state j has an
+#' outgoing transition. \eqn{A} is the binary matrix of observed first-order
+#' transitions. Matches pathpy 2 \code{HigherOrderNetwork.dof_paths}.
+#'
+#' @param first_tm Order-1 transition matrix (states x states).
+#' @param max_order Highest layer.
+#' @return Numeric vector of length \code{max_order} (whole numbers, kept
+#'   double because \eqn{s^k} overflows integers for large state spaces).
+#' @noRd
+.mogen_path_dofs <- function(first_tm, max_order) {
+  A <- (first_tm > 0) * 1
+  # sum(A^k) - colSums(A^(k-1)) . d  =  sum_i r_(k-1)[i] * (outdeg_i - d_i),
+  # with r_k = 1' A^k (r_0 = 1'). Each state adds max(outdeg - 1, 0) per path
+  # ending there: non-negative terms, so no large difference cancels and no
+  # matrix power is stored (O(states) per layer).
+  extra <- pmax(rowSums(A) - 1, 0)
+  r0 <- rep(1, nrow(A))
+  # r_0..r_(K-1) as a list. Reduce() returns the bare init on empty input and
+  # unlists when every element has length one (a one-state model), so build
+  # the K = 1 case directly and keep simplify = FALSE.
+  r <- if (max_order > 1L) {
+    Reduce(function(v, i) as.numeric(v %*% A), seq_len(max_order - 1L),
+           accumulate = TRUE, init = r0, simplify = FALSE)
+  } else {
+    list(r0)
+  }
+  dofs <- vapply(r, function(v) sum(v * extra), numeric(1L))
+  bad <- which(!is.finite(dofs))
+  if (length(bad)) {
+    stop(errorCondition(
+      sprintf(paste0("path degrees of freedom exceed double precision at ",
+                     "order %d; lower `max_order` or use `dof = \"observed\"`"),
+              bad[1L]),
+      class = "nestimate_dof_overflow", call = NULL
+    ))
+  }
+  dofs
+}
+
 # ---------------------------------------------------------------------------
 # Main function: build_mogen
 # ---------------------------------------------------------------------------
 
-#' Build Multi-Order Generative Model (MOGen)
+#' Fit a multi-order generative model to sequences
 #'
-#' Constructs higher-order De Bruijn graphs from sequential trajectory data and
-#' selects the optimal Markov order using AIC, BIC, or likelihood ratio tests.
+#' @description
+#' `build_mogen()` fits Markov chains of every order from 0 to `max_order`
+#' to a set of sequences and selects the order that best balances fit
+#' against the number of parameters, by AIC, BIC or likelihood-ratio tests.
+#' At order k the chain is a De Bruijn graph: its nodes are the k-tuples of
+#' consecutive states seen in the data, and an edge joins two tuples that
+#' overlap in k - 1 states, so each edge is an observed path of k + 1
+#' states. Order 0 is the marginal distribution of the states. It is the
+#' multi-order model of Scholtes (2017), and takes wide sequence data, a
+#' list of state vectors, a `tna` model or a network built from sequences.
 #'
-#' At order k, nodes are k-tuples of states and edges represent transitions
-#' between overlapping k-tuples. The model tests increasingly complex Markov
-#' orders and selects the one that best balances fit and parsimony.
+#' The selected order is the number of earlier states the next state
+#' depends on, as far as the sample can show. The number of parameters
+#' grows quickly with the order (`summary()` lists them per order), so few
+#' or short sequences favour low orders, and AIC and BIC can disagree:
+#' `print()` shows both. Before reading a higher-order transition, check how
+#' often its context was observed with [mogen_transitions()];
+#' [markov_order_test()] tests the order against a permutation null, and
+#' [path_dependence()] shows which contexts carry the extra information.
 #'
-#' @param data A data.frame (rows = trajectories, columns = time points), a
-#'   list of character/numeric vectors (one per trajectory), a \code{tna}
-#'   object, or a \code{netobject} with sequence data. For
-#'   \code{tna}/\code{netobject}, numeric state IDs are automatically
-#'   converted to label names.
-#' @param max_order Integer. Maximum Markov order to test (default 5).
-#'   Must be a whole number; a non-integer value (e.g. \code{2.7}) is an
-#'   error rather than being silently truncated. A \code{max_order} at or
-#'   above the longest trajectory is capped at (longest path - 1) with a
-#'   message.
-#' @param criterion Character. Model selection criterion: \code{"aic"}
-#'   (default), \code{"bic"}, or \code{"lrt"} (likelihood ratio test).
-#' @param lrt_alpha Numeric. Significance threshold for LRT (default 0.01).
-#' @return An object of class \code{c("net_mogen", "cograph_network")} with
-#'   components:
+#' @details
+#' The log-likelihood of the order-k model scores the first state of each
+#' trajectory by the marginal distribution, the j-th state by the order
+#' j - 1 transitions while j <= k, and every later state by the order-k
+#' transitions. The likelihood-ratio test of order k against order k - 1
+#' refers twice the gain in log-likelihood to a chi-square distribution with
+#' the order-k layer's degrees of freedom. The tests start from the
+#' first-order model as the null (Scholtes 2017; pathpy 2
+#' `MultiOrderModel.estimate_order`): order 1 is not tested against order 0,
+#' because a first-order model restricted to the observed transitions does
+#' not nest the order-0 model, so the p-value is `NA` for orders 0 and 1, and
+#' also where the statistic or the degrees of freedom are not positive. With
+#' `criterion = "lrt"` the selected order is the largest k of at least 2
+#' whose test rejects at `lrt_alpha`, or 1 when none does; only AIC and BIC
+#' can select order 0. Every p-value is kept in the result, so a
+#' non-monotone run of tests is visible.
+#'
+#' The model is the one pathpy 2 calls `MultiOrderModel`. It is not the
+#' multi-order generative model of Gote et al. (2023), which adds start and
+#' end states and selects by AIC only; the function name is kept for
+#' compatibility.
+#'
+#' @param data The sequences: a data frame with one row per trajectory and
+#'   one column per time point, a character matrix laid out the same way, a
+#'   list of state vectors (one per trajectory), a `tna` model (its integer
+#'   states are decoded to their labels) or a `netobject` built from
+#'   sequences (its states are read as stored). A data frame needs position
+#'   columns named as a numbered run (`T1`, `T2`, ...); any other frame
+#'   raises an error of class `nestimate_bad_input` that says to declare the
+#'   roles in [build_network()] and pass the network. A missing value ends a
+#'   run of observed states, so each run is its own trajectory, and
+#'   trajectories with fewer than two states are dropped; with none left,
+#'   `build_mogen()` stops. A one-hot network, an association network
+#'   (`cor`, `pcor`, `glasso`, `ising`, `mgm`), a `netobject_group` and a
+#'   0/1 matrix raise an error of class `nestimate_bad_input`.
+#' @param max_order The highest order fitted, a whole number of at least 1;
+#'   a value such as `2.7` is an error, not truncated. Default `5`. A value
+#'   at or above the length of the longest trajectory is lowered to that
+#'   length minus 1, with a message.
+#' @param criterion How the order is selected: `"aic"` (default) or
+#'   `"bic"` takes the order with the smallest criterion, and `"lrt"` uses
+#'   the sequential likelihood-ratio tests described in *Details*, which
+#'   select an order of at least 1.
+#' @param lrt_alpha The significance level of the likelihood-ratio tests,
+#'   strictly between 0 and 1. Default `0.01`. It only affects the selection
+#'   with `criterion = "lrt"`; the p-values are computed under every
+#'   criterion.
+#' @param dof How the parameters of each layer are counted. `"paths"`
+#'   (default) counts every transition of the paths of length k that the
+#'   observed first-order topology allows, as Scholtes (2017, Eq. 7) and
+#'   pathpy do. `"observed"` counts only the transitions seen in the data
+#'   (the rule before Nestimate 0.9.28); that count can fall as the order
+#'   rises, and it under-penalises high orders on sparse data.
+#' @return A `net_mogen` object (class `c("net_mogen", "cograph_network")`).
+#'   `print()` shows the selected order and the AIC and BIC of every order,
+#'   with each minimum starred. `summary()` prints the states and the
+#'   selection, then returns, visibly, one row per order as a data frame
+#'   (`order`, `layer_dof`, `cum_dof`, `loglik`, `aic`, `bic`, `best`
+#'   (`"AIC"`, `"BIC"` or `"AIC+BIC"` on the order each criterion picks,
+#'   empty elsewhere) and `selected` (`"<--"` on the chosen order)).
+#'   `plot()` draws the criteria or the log-likelihood against the order and
+#'   returns its input invisibly; `print()` also returns its input
+#'   invisibly. [mogen_transitions()] gives the transitions of one
+#'   order, one row per path, and [pathways()] the same as character
+#'   strings. The object's fields:
 #'   \describe{
-#'     \item{optimal_order}{Selected optimal Markov order.}
-#'     \item{criterion}{Which criterion was used for selection.}
-#'     \item{orders}{Integer vector of tested orders (0 to max_order, after
-#'       any capping).}
-#'     \item{aic}{Named numeric vector of AIC values per order.}
-#'     \item{bic}{Named numeric vector of BIC values per order.}
-#'     \item{log_likelihood}{Named numeric vector of log-likelihoods.}
-#'     \item{dof}{Named integer vector of cumulative DOF per model.}
-#'     \item{layer_dof}{Named integer vector of per-layer DOF.}
-#'     \item{transition_matrices}{List of row-stochastic transition matrices
-#'       (index 1 = order 0, held as the marginal named numeric vector).}
-#'     \item{count_matrices}{List of the matching raw count matrices, same
-#'       indexing; read by \code{\link{mogen_transitions}()}.}
-#'     \item{states}{Unique first-order states.}
-#'     \item{n_paths}{Number of trajectories.}
+#'     \item{optimal_order}{The selected order.}
+#'     \item{criterion}{The criterion used for the selection.}
+#'     \item{orders}{The orders fitted, 0 to `max_order` after any capping.}
+#'     \item{aic, bic, log_likelihood}{Named numeric vectors, one value per
+#'       order.}
+#'     \item{dof}{Named numeric vector of the cumulative degrees of freedom
+#'       of each model.}
+#'     \item{layer_dof}{Named numeric vector of the degrees of freedom of
+#'       each layer.}
+#'     \item{dof_method}{`"paths"` or `"observed"`.}
+#'     \item{lrt_p}{Named numeric vector: the likelihood-ratio p-value of
+#'       order k against order k - 1 (`NA` for orders 0 and 1).}
+#'     \item{transition_matrices}{List of row-stochastic transition
+#'       matrices (a context never followed by another state keeps a zero
+#'       row), the first (order 0) held as the named vector of marginal
+#'       probabilities.}
+#'     \item{count_matrices}{List of the matching counts, in the same
+#'       order, the first (order 0) as a named vector of state counts;
+#'       [mogen_transitions()] reads them.}
+#'     \item{states}{The distinct first-order states.}
+#'     \item{n_paths}{Number of trajectories fitted.}
 #'     \item{n_observations}{Total number of state observations.}
-#'     \item{weights}{\code{cograph_network} weight matrix: the transition
-#'       matrix of the selected optimal order (a 1 x n matrix named
-#'       \code{"marginal"} when the optimal order is 0). Its dimnames are the
-#'       internal k-gram keys (states joined by a non-printing separator),
-#'       not arrow notation.}
-#'     \item{nodes}{data.frame (\code{id}, \code{label}, \code{name}) of the
-#'       optimal-order De Bruijn nodes.}
-#'     \item{edges}{\code{cograph_network} edge data.frame with integer
-#'       \code{from}/\code{to} node indices and a numeric \code{weight}. The
-#'       readable arrow-notation table is
-#'       \code{\link{mogen_transitions}()}.}
-#'     \item{directed}{Logical. Always \code{TRUE}.}
-#'     \item{n_nodes, n_edges}{Counts for the optimal-order graph.}
-#'     \item{meta}{\code{cograph_network} metadata list.}
-#'     \item{node_groups}{Always \code{NULL}.}
+#'     \item{weights}{The transition matrix of the selected order, as the
+#'       `cograph_network` weight matrix (when the selected order is 0, a
+#'       states x states matrix of zeros, since an order-0 model has no
+#'       transitions; its marginal is the first element of
+#'       `transition_matrices`). Its dimnames are internal k-tuple
+#'       keys (states joined by a non-printing separator), not arrow
+#'       notation.}
+#'     \item{nodes}{Data frame (`id`, `label`, `name`) of the nodes of the
+#'       selected order (the states at order 0).}
+#'     \item{edges}{The `cograph_network` edge data frame, with integer
+#'       `from` and `to` node indices and a numeric `weight`;
+#'       [mogen_transitions()] gives the readable table.}
+#'     \item{directed}{Always `TRUE`.}
+#'     \item{n_nodes, n_edges}{Counts for the graph of the selected order.}
+#'     \item{meta}{The `cograph_network` metadata list.}
+#'     \item{node_groups}{Always `NULL`.}
 #'   }
 #'
 #' @references
@@ -270,10 +406,17 @@
 #'
 #' @export
 build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt"),
-                        lrt_alpha = 0.01) {
+                        lrt_alpha = 0.01, dof = c("paths", "observed")) {
+  .refuse_onehot_network(data, "build_mogen()")
+  .refuse_binary_matrix(data, "build_mogen()")
+  if (is.data.frame(data)) {
+    .refuse_undeclared_roles(data, "build_mogen()", via_network = TRUE,
+                             whole_frame = TRUE)
+  }
   data <- .coerce_sequence_input(data)
-  criterion <- match.arg(criterion)
-  stopifnot(
+  criterion <- .ho_match_arg(criterion, "criterion")
+  dof <- .ho_match_arg(dof, "dof")
+  .assert(
     "'data' must be a data.frame or list" =
       is.data.frame(data) || is.list(data),
     "'max_order' must be a whole number" =
@@ -286,7 +429,9 @@ build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt")
 
   trajectories <- .hon_parse_input(data, collapse_repeats = FALSE)
   if (length(trajectories) == 0L) {
-    stop("No valid trajectories (each must have at least 2 states)")
+    stop(errorCondition(
+      "No valid trajectories (each must have at least 2 states)",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # Cap max_order at max path length - 1
@@ -306,7 +451,7 @@ build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt")
   trans_mats[[1L]] <- marginal
   count_mats[[1L]] <- marginal * sum(vapply(trajectories, length, integer(1L)))
 
-  layer_dofs <- integer(max_order + 1L)
+  layer_dofs <- numeric(max_order + 1L)
   layer_dofs[1L] <- length(marginal) - 1L
 
   # --- Orders 1..max_order: De Bruijn graphs ---
@@ -327,12 +472,31 @@ build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt")
     NULL
   })
 
+  if (dof == "paths") {
+    layer_dofs[-1L] <- .mogen_path_dofs(trans_mats[[2L]], max_order)
+  }
+
   # --- Cumulative DOF and log-likelihoods ---
   cum_dofs <- cumsum(layer_dofs)
 
   logliks <- vapply(0L:max_order, function(k) {
     .mogen_log_likelihood(trajectories, k, trans_mats[seq_len(k + 1L)])
   }, numeric(1L))
+
+  # Likelihood-ratio test of each order k >= 2 against the one below. Order 1
+  # is the null the tests start from (Scholtes 2017; pathpy 2
+  # estimate_order): it does not nest order 0 once its transitions are
+  # restricted to the observed topology, so it gets no p-value.
+  lrt_p <- c(NA_real_, vapply(seq_len(max_order), function(k) {
+    if (k < 2L) return(NA_real_)
+    x <- -2 * (logliks[k] - logliks[k + 1L])
+    df_diff <- layer_dofs[k + 1L]
+    if (df_diff > 0 && x > 0) {
+      stats::pchisq(x, df = df_diff, lower.tail = FALSE)
+    } else {
+      NA_real_
+    }
+  }, numeric(1L)))
 
   # --- Information criteria ---
   aics <- 2 * cum_dofs - 2 * logliks
@@ -344,6 +508,7 @@ build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt")
   names(logliks) <- order_names
   names(cum_dofs) <- order_names
   names(layer_dofs) <- order_names
+  names(lrt_p) <- order_names
 
   # --- Select optimal order ---
   if (criterion == "aic") {
@@ -351,31 +516,18 @@ build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt")
   } else if (criterion == "bic") {
     optimal_order <- which.min(bics) - 1L
   } else {
-    # Likelihood ratio test: sequential testing
-    optimal_order <- 0L
-    for (k in seq_len(max_order)) {
-      x <- -2 * (logliks[k] - logliks[k + 1L])
-      df_diff <- layer_dofs[k + 1L]
-      if (df_diff > 0L && x > 0) {
-        p_val <- stats::pchisq(x, df = df_diff, lower.tail = FALSE)
-        if (p_val < lrt_alpha) {
-          optimal_order <- k
-        } else {
-          break
-        }
-      }
-    }
+    optimal_order <- .mogen_lrt_order(lrt_p, lrt_alpha)
   }
 
-  # Extract optimal-order transition matrix for cograph compatibility
+  # Extract optimal-order transition matrix for cograph compatibility. An
+  # order-0 model has no transitions: its graph is the states with no edges
+  # (the marginal stays in transition_matrices[[1]]).
   opt_mat <- trans_mats[[optimal_order + 1L]]
   if (is.null(dim(opt_mat))) {
-    # Order 0: marginal vector -> 1xn matrix
-    opt_mat <- matrix(opt_mat, nrow = 1,
-                      dimnames = list("marginal", names(opt_mat)))
+    opt_mat <- matrix(0, nrow = length(opt_mat), ncol = length(opt_mat),
+                      dimnames = list(names(opt_mat), names(opt_mat)))
   }
-  opt_nodes <- rownames(opt_mat) %||% names(marginal)
-  cg <- .ho_cograph_fields(opt_mat, opt_nodes, method = "mogen")
+  cg <- .ho_cograph_fields(opt_mat, rownames(opt_mat), method = "mogen")
 
   result <- list(
     optimal_order = as.integer(optimal_order),
@@ -386,6 +538,8 @@ build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt")
     log_likelihood = logliks,
     dof = cum_dofs,
     layer_dof = layer_dofs,
+    dof_method = dof,
+    lrt_p = lrt_p,
     transition_matrices = trans_mats,
     count_matrices = count_mats,
     states = names(marginal),
@@ -409,38 +563,46 @@ build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt")
 # Utility: Extract transitions at any order
 # ---------------------------------------------------------------------------
 
-#' Extract Transition Table from a MOGen Model
+#' Extract the transitions of a MOGen model
 #'
-#' Returns a data frame of all transitions at a given Markov order,
-#' sorted by count (descending). Each row shows the full path as a readable
-#' sequence of states, along with the observed count and transition probability.
+#' @description
+#' `mogen_transitions()` returns the transitions of a fitted [build_mogen()]
+#' model at one order, one row per path, most frequent first, with the
+#' path written out in arrow notation, its observed count and its
+#' transition probability. At order k each edge of the De Bruijn graph is a
+#' path of k + 1 states: at order 2, the edge from node `"AI -> FAIL"` to
+#' node `"FAIL -> SOLVE"` is the path `AI -> FAIL -> SOLVE`, read as the
+#' probability of `SOLVE` after the context `AI -> FAIL`.
 #'
-#' At order k, each edge in the De Bruijn graph represents a (k+1)-step path.
-#' For example, at order 2, the edge from node "AI -> FAIL" to node
-#' "FAIL -> SOLVE" represents the three-step path AI -> FAIL -> SOLVE.
-#' The \code{path} column reconstructs this full sequence for readability.
+#' A probability is the share of its context's observations that moved to
+#' that state, so in a context seen a few times it rests on those few
+#' observations: read it with its `count`, and use `min_count` to leave
+#' rare transitions out.
 #'
-#' @param x A \code{net_mogen} object from \code{build_mogen()}.
-#' @param order Integer >= 1 and at most the highest order tested. Which
-#'   order's transitions to extract. Must be a whole number; a non-integer
-#'   value is an error rather than being silently truncated. Defaults to the
-#'   optimal order selected by the model - pass an explicit \code{order} when
-#'   that optimal order is 0, which has no transition table and therefore
-#'   errors.
-#' @param min_count Integer. Minimum observed count to include (default 1).
-#'   Use this to filter out rare transitions that have unreliable probabilities.
-#' @return A data frame with one row per retained transition, sorted by
-#'   \code{count} (descending), with columns:
+#' @param x A `net_mogen` object from [build_mogen()].
+#' @param order The order whose transitions are returned, a whole number
+#'   from 1 to the highest order fitted; a non-integer value is an error,
+#'   not truncated. Default `NULL`, the order the model selected. Order 0
+#'   has no transitions, so when the model selected order 0, give `order`
+#'   explicitly; otherwise `mogen_transitions()` stops.
+#' @param min_count The smallest observed count a transition needs to be
+#'   listed. Default `1`, every observed transition. A value below 1 also
+#'   lists the transitions that never occurred, with count and probability
+#'   0: every pair of observed contexts where the second continues the first
+#'   (at order 1, every pair of states).
+#' @return A data frame with one row per listed transition, sorted by
+#'   `count` (descending), with columns:
 #'   \describe{
-#'     \item{path}{The full state sequence (e.g., "AI -> FAIL -> SOLVE").}
-#'     \item{count}{Number of times this transition was observed.}
-#'     \item{probability}{Transition probability P(to | from), rounded to 4
-#'       decimal places.}
-#'     \item{from}{The context / conditioning states (k-gram source node).}
-#'     \item{to}{The predicted next state.}
+#'     \item{path}{The full sequence of states, such as
+#'       `"AI -> FAIL -> SOLVE"`.}
+#'     \item{count}{How often the transition was observed.}
+#'     \item{probability}{The transition probability P(to | from), rounded
+#'       to 4 decimal places.}
+#'     \item{from}{The context: the k states the transition starts from.}
+#'     \item{to}{The next state.}
 #'   }
-#'   A zero-row data frame with the same columns when no transition reaches
-#'   \code{min_count}.
+#'   When no transition reaches `min_count`, a data frame with the same
+#'   columns and no rows.
 #'
 #' @examples
 #' seqs <- list(c("A","B","C","D"), c("A","B","C","A"), c("B","C","D","A"))
@@ -456,16 +618,17 @@ build_mogen <- function(data, max_order = 5L, criterion = c("aic", "bic", "lrt")
 #'
 #' @export
 mogen_transitions <- function(x, order = NULL, min_count = 1L) {
-  stopifnot(inherits(x, "net_mogen"))
+  .assert("'x' must be a net_mogen object from build_mogen()" =
+            inherits(x, "net_mogen"))
   if (is.null(order)) order <- x$optimal_order
-  stopifnot(
+  .assert(
     "'order' must be a whole number" =
       is.numeric(order) && length(order) == 1L &&
       order == round(order)
   )
   order <- as.integer(order)
   min_count <- as.integer(min_count)
-  stopifnot(
+  .assert(
     "'order' must be >= 1" = order >= 1L,
     "'order' exceeds max tested order" = order <= max(x$orders)
   )
@@ -493,9 +656,15 @@ mogen_transitions <- function(x, order = NULL, min_count = 1L) {
     list(
       path = paste(c(from_parts, next_state), collapse = " -> "),
       from = paste(from_parts, collapse = " -> "),
-      to = next_state
+      to = next_state,
+      # the next context must continue this one (its first k - 1 states are
+      # this context's last k - 1); always true at order 1
+      follows = identical(from_parts[-1L], to_parts[-length(to_parts)])
     )
   })
+  follows <- vapply(parsed, `[[`, logical(1L), "follows")
+  parsed <- parsed[follows]
+  idx <- idx[follows, , drop = FALSE]
 
   result <- data.frame(
     path = vapply(parsed, `[[`, character(1L), "path"),
@@ -514,24 +683,33 @@ mogen_transitions <- function(x, order = NULL, min_count = 1L) {
 # Utility: Count path frequencies
 # ---------------------------------------------------------------------------
 
-#' Count Path Frequencies in Trajectory Data
+#' Count the paths of k states in trajectories
 #'
-#' Counts the frequency of k-step paths (k-grams) across all trajectories.
-#' Useful for understanding which sequences dominate the data before applying
-#' formal models.
+#' @description
+#' `path_counts()` counts how often each path of `k` consecutive states
+#' (a k-gram) occurs across all trajectories, and returns one row per path,
+#' most frequent first. Every position of a trajectory starts a path, so the
+#' paths of one trajectory overlap. The counts are descriptive: they show
+#' which runs of states dominate the data before a model such as
+#' [build_mogen()] or [build_hon()] is fitted to them.
 #'
-#' @param data A list of character vectors (trajectories) or a data.frame
-#'   (rows = trajectories, columns = time points).
-#' @param k Integer >= 2. Length of the path / n-gram (default 2). A k of 2
-#'   counts individual transitions; k of 3 counts two-step paths, etc. Must be
-#'   a whole number; a non-integer value is an error rather than being
-#'   silently truncated.
-#' @param top Integer or NULL. If set, returns only the top N most frequent
-#'   paths (default NULL = all).
-#' @return A data frame with one row per distinct k-gram, sorted by
-#'   \code{count} (descending), with columns \code{path} (the k states in
-#'   arrow notation, e.g. "A -> B"), \code{count} and \code{proportion}
-#'   (share of all k-grams, rounded to 4 decimal places).
+#' @param data The trajectories: a list of state vectors, a data frame or
+#'   character matrix with one row per trajectory and one column per time
+#'   point, a `tna` model or a `netobject` built from sequences. A data
+#'   frame needs position columns named as a numbered run (`T1`, `T2`, ...);
+#'   any other frame, a one-hot or association network and a 0/1 matrix
+#'   raise an error of class `nestimate_bad_input`. A missing value ends a
+#'   run of observed states, and no path spans it.
+#' @param k The number of states in each path, a whole number of at least
+#'   2; a non-integer value is an error, not truncated. Default `2`, which
+#'   counts single transitions; `3` counts two-step paths, and so on.
+#' @param top The number of most frequent paths to keep. Default `NULL`,
+#'   every path.
+#' @return A data frame with one row per distinct path, sorted by `count`
+#'   (descending), with columns `path` (the k states in arrow notation, such
+#'   as `"A -> B"`), `count` and `proportion` (the path's share of all paths
+#'   counted, rounded to 4 decimal places). When no trajectory holds `k`
+#'   consecutive observed states, the data frame has no rows.
 #'
 #' @examples
 #' trajs <- list(c("A","B","C","D"), c("A","B","D","C"))
@@ -543,25 +721,35 @@ mogen_transitions <- function(x, order = NULL, min_count = 1L) {
 #'
 #' @export
 path_counts <- function(data, k = 2L, top = NULL) {
+  .refuse_onehot_network(data, "path_counts()")
+  .refuse_binary_matrix(data, "path_counts()")
+  if (is.data.frame(data)) {
+    .refuse_undeclared_roles(data, "path_counts()", via_network = TRUE,
+                             whole_frame = TRUE)
+  }
   data <- .coerce_sequence_input(data)
-  stopifnot(
+  .assert(
     "'k' must be a whole number" =
       is.numeric(k) && length(k) == 1L && k == round(k)
   )
   k <- as.integer(k)
-  stopifnot("'k' must be >= 2" = k >= 2L)
+  .assert("'k' must be >= 2" = k >= 2L)
 
   # Normalize input
   if (is.data.frame(data)) {
-    trajectories <- lapply(seq_len(nrow(data)), function(i) {
-      as.character(unlist(data[i, ], use.names = FALSE))
-    })
+    trajectories <- .sequence_rows(data)
   } else {
     trajectories <- lapply(data, as.character)
   }
 
-  all_grams <- unlist(lapply(trajectories, function(traj) {
-    traj <- traj[!is.na(traj)]
+  # a missing value ends a run: k-grams never span it (dropping the NA and
+  # joining the two sides would count paths that were never observed)
+  runs <- unlist(lapply(trajectories, function(traj) {
+    observed <- !is.na(traj)
+    run_id <- cumsum(!observed)
+    unname(split(traj[observed], run_id[observed]))
+  }), recursive = FALSE)
+  all_grams <- unlist(lapply(runs, function(traj) {
     n <- length(traj)
     if (n < k) return(character(0L))
     vapply(seq_len(n - k + 1L), function(i) {
@@ -586,16 +774,22 @@ path_counts <- function(data, k = 2L, top = NULL) {
 # Utility: State frequencies
 # ---------------------------------------------------------------------------
 
-#' Compute State Frequencies from Trajectory Data
+#' Count state frequencies in trajectories
 #'
-#' Counts how often each state appears across all trajectories. Returns a
-#' data frame sorted by frequency (descending).
+#' @description
+#' `state_frequencies()` counts how often each state occurs across all
+#' trajectories, and returns one row per state, most frequent first.
+#' Missing values are not counted.
 #'
-#' @param data A list of character vectors (trajectories) or a data.frame.
-#' @return A data frame with one row per distinct state, sorted by
-#'   \code{count} (descending), with columns \code{state}, \code{count} and
-#'   \code{proportion} (share of all observations, rounded to 4 decimal
-#'   places).
+#' @param data The trajectories: a list of state vectors, a data frame or
+#'   character matrix with one row per trajectory and one column per time
+#'   point, a `tna` model or a `netobject` built from sequences. A data
+#'   frame needs position columns named as a numbered run (`T1`, `T2`, ...);
+#'   any other frame, a one-hot or association network and a 0/1 matrix
+#'   raise an error of class `nestimate_bad_input`.
+#' @return A data frame with one row per distinct state, sorted by `count`
+#'   (descending), with columns `state`, `count` and `proportion` (the
+#'   state's share of all observed states, rounded to 4 decimal places).
 #'
 #' @examples
 #' trajs <- list(c("A","B","C"), c("A","B","A"))
@@ -603,9 +797,15 @@ path_counts <- function(data, k = 2L, top = NULL) {
 #'
 #' @export
 state_frequencies <- function(data) {
+  .refuse_onehot_network(data, "state_frequencies()")
+  .refuse_binary_matrix(data, "state_frequencies()")
+  if (is.data.frame(data)) {
+    .refuse_undeclared_roles(data, "state_frequencies()", via_network = TRUE,
+                             whole_frame = TRUE)
+  }
   data <- .coerce_sequence_input(data)
   if (is.data.frame(data)) {
-    all_states <- as.character(unlist(data, use.names = FALSE))
+    all_states <- unlist(lapply(data, as.character), use.names = FALSE)
   } else {
     all_states <- unlist(lapply(data, as.character))
   }
@@ -624,12 +824,13 @@ state_frequencies <- function(data) {
 # ---------------------------------------------------------------------------
 
 #' @rdname build_mogen
-#' @param x For the \code{print()} and \code{plot()} methods: an object of class \code{net_mogen}.
-#' @param ... In \code{plot.net_mogen()}: Additional arguments passed to \code{\link[graphics]{plot}}. In \code{print.net_mogen()} and \code{summary.net_mogen()}: Additional arguments (ignored).
-#' @param object For the \code{summary()} method: an object of class \code{net_mogen}.
-#' @param type Character. Plot type: \code{"ic"} (default) or \code{"likelihood"}.
-#' @return In \code{print.net_mogen()} and \code{plot.net_mogen()}: The input object, invisibly.
-#' @return In \code{summary.net_mogen()}: A per-order model-selection data.frame with columns \code{order}, \code{layer_dof}, \code{cum_dof}, \code{loglik}, \code{aic}, \code{bic}, \code{best} (\code{"AIC"}/\code{"BIC"}/\code{"AIC+BIC"} marker) and \code{selected} (\code{"<--"} on the chosen order), returned visibly; the summary text is printed as a side effect.
+#' @param x For the `print()` and `plot()` methods: a `net_mogen` object.
+#' @param ... For the `plot()` method: further arguments passed to
+#'   [graphics::plot()]. For the `print()` and `summary()` methods: ignored.
+#' @param object For the `summary()` method: a `net_mogen` object.
+#' @param type For the `plot()` method: `"ic"` (default) draws AIC and BIC
+#'   against the order; `"likelihood"` draws the log-likelihood against the
+#'   order. Both mark the selected order with a dashed line.
 #' @export
 print.net_mogen <- function(x, ...) {
   cat("Multi-Order Generative Model (MOGen)\n")
@@ -676,8 +877,8 @@ summary.net_mogen <- function(object, ...) {
 
   res <- data.frame(
     order     = object$orders,
-    layer_dof = as.integer(object$layer_dof),
-    cum_dof   = as.integer(object$dof),
+    layer_dof = as.numeric(object$layer_dof),
+    cum_dof   = as.numeric(object$dof),
     loglik    = round(object$log_likelihood, 2),
     aic       = round(object$aic, 2),
     bic       = round(object$bic, 2),
@@ -698,7 +899,7 @@ summary.net_mogen <- function(object, ...) {
 #' @rdname build_mogen
 #' @export
 plot.net_mogen <- function(x, type = c("ic", "likelihood"), ...) {
-  type <- match.arg(type)
+  type <- .ho_match_arg(type, "type")
 
   if (type == "ic") {
     orders <- x$orders

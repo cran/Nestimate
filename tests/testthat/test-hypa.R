@@ -5,19 +5,21 @@ testthat::skip_on_cran()
 # Section 1: Internal — .hypa_fit_xi
 # ===========================================================================
 
-test_that(".hypa_fit_xi gives N >> m", {
+test_that(".hypa_fit_xi gives N >> m and preserves node strengths", {
   adj <- matrix(c(0, 5, 3, 2, 0, 4, 1, 3, 0), 3, 3, byrow = TRUE,
                 dimnames = list(c("A", "B", "C"), c("A", "B", "C")))
   xi <- .hypa_fit_xi(adj)
 
   # N = sum(Xi) should be >> m = sum(adj)
   expect_true(sum(xi) > sum(adj))
+  expect_true(attr(xi, "fit")$converged)
 
-  # Xi = outer(s_out, s_in) * mask
-  s_out <- rowSums(adj)
-  s_in <- colSums(adj)
-  expected <- outer(s_out, s_in) * (adj > 0)
-  expect_equal(xi, expected)
+  # The null preserves expected out- and in-strength (LaRock et al. 2020);
+  # the continuous fit reaches it to numerical precision.
+  e <- sum(adj) * xi / sum(xi)
+  expect_lt(max(abs(rowSums(e) - rowSums(adj))), 1e-8)
+  expect_lt(max(abs(colSums(e) - colSums(adj))), 1e-8)
+  expect_equal(sum(xi), sum(adj)^2)
 })
 
 test_that(".hypa_fit_xi respects edge structure", {
@@ -31,6 +33,50 @@ test_that(".hypa_fit_xi respects edge structure", {
   expect_equal(xi[2, 1], 0)
   expect_equal(xi[2, 2], 0)
   expect_equal(xi[3, 3], 0)
+})
+
+test_that("order-2 expected count equals the first-order Markov closed form", {
+  # Fitted De Bruijn null: E[a b c] = s_out(ab) * s_in(bc) / sum_x s_in(bx)
+  set.seed(11)
+  P <- matrix(c(.6, .3, .1, .2, .5, .3, .3, .3, .4), 3, byrow = TRUE,
+              dimnames = list(c("A", "B", "C"), c("A", "B", "C")))
+  trajs <- lapply(sample(3:8, 200, replace = TRUE), function(L) Reduce(
+    function(s, i) c(s, sample(colnames(P), 1L, prob = P[s[length(s)], ])),
+    seq_len(L - 1L), init = sample(colnames(P), 1L)))
+  h <- build_hypa(trajs, order = 2L)
+  tri <- unlist(lapply(trajs, function(t) vapply(seq_len(length(t) - 2L),
+    function(i) paste(t[i:(i + 2L)], collapse = " "), "")))
+  p <- strsplit(tri, " ", fixed = TRUE)
+  src <- vapply(p, function(x) paste(x[1:2], collapse = " "), "")
+  tgt <- vapply(p, function(x) paste(x[2:3], collapse = " "), "")
+  mid <- vapply(p, `[`, "", 2L)
+  hand <- sum(src == "A B") * sum(tgt == "B C") / sum(mid == "B")
+  got <- h$scores$expected[h$scores$path == "A -> B -> C"]
+  expect_equal(got, hand, tolerance = 1e-10)
+  # Unobserved but possible paths are scored with observed = 0
+  expect_true(all(h$scores$observed >= 0))
+})
+
+test_that("build_hypa is calibrated on memoryless data", {
+  set.seed(12)
+  P <- matrix(c(.6, .3, .1, .2, .5, .3, .3, .3, .4), 3, byrow = TRUE,
+              dimnames = list(c("A", "B", "C"), c("A", "B", "C")))
+  trajs <- lapply(sample(3:8, 400, replace = TRUE), function(L) Reduce(
+    function(s, i) c(s, sample(colnames(P), 1L, prob = P[s[length(s)], ])),
+    seq_len(L - 1L), init = sample(colnames(P), 1L)))
+  h <- build_hypa(trajs, order = 2:3, p_adjust = "BH")
+  expect_equal(h$n_anomalous, 0L)
+})
+
+test_that(".hypa_possible_edges keeps De Bruijn continuations only", {
+  trajs <- list(c("A", "B", "C"), c("B", "C", "A"), c("A", "B", "A"))
+  h <- build_hypa(trajs, order = 2L, min_count = 1L)
+  # A->B->C, B->C->A and A->B->A are observed; possible paths must continue
+  # an observed 2-gram with an observed first-order transition
+  parts <- strsplit(h$scores$path, " -> ", fixed = TRUE)
+  expect_true(all(vapply(parts, length, integer(1)) == 3L))
+  expect_true(all(c("A -> B -> C", "B -> C -> A", "A -> B -> A") %in%
+                    h$scores$path))
 })
 
 # ===========================================================================
@@ -57,25 +103,41 @@ test_that(".hypa_compute_scores returns correct format", {
   expect_true(all(scores$p_over <= 1))
 })
 
-test_that(".hypa_compute_scores uses inclusive over-representation tail", {
+test_that(".hypa_compute_scores: the over tail is the complement of the lower tail", {
+  # The tails against stats::phyper() and BiasedUrn moved to tests/equivalence/test-build_hypa.R.
   adj <- matrix(c(0, 12, 5, 2,
                   3, 0, 8, 1,
                   6, 4, 0, 9,
                   2, 7, 3, 0), 4, 4, byrow = TRUE,
                 dimnames = list(LETTERS[1:4], LETTERS[1:4]))
-  xi <- .hypa_fit_xi(adj)
-  scores <- .hypa_compute_scores(adj, xi)
-  edge <- scores[scores$from == "B" & scores$to == "C", , drop = FALSE]
-  K <- round(xi["B", "C"])
-  N_total <- round(sum(xi))
-  n_draws <- min(sum(adj), N_total)
+  scores <- .hypa_compute_scores(adj, .hypa_fit_xi(adj))
+  expect_equal(scores$p_over, 1 - scores$p_under)
+})
 
-  expect_equal(edge$p_under,
-               stats::phyper(edge$observed, K, N_total - K, n_draws))
-  expect_equal(edge$p_over,
-               stats::phyper(edge$observed - 1, K, N_total - K, n_draws,
-                             lower.tail = FALSE))
-  expect_gt(edge$p_over, 1 - edge$p_under)
+test_that("an absent path with enough expected mass can be under-represented", {
+  # A -> B -> A never occurs, but A -> B and B -> A are both frequent, so the
+  # null expects it many times.
+  trajs <- c(rep(list(c("A", "B", "C")), 40), rep(list(c("C", "B", "A")), 40))
+  h <- build_hypa(trajs, order = 2L, min_count = 5L)
+  scores <- h$scores
+  absent <- scores[scores$path == "A -> B -> A", , drop = FALSE]
+  expect_equal(nrow(absent), 1L)
+  expect_equal(absent$observed, 0L)
+  expect_gte(absent$expected, 5)
+  expect_equal(absent$anomaly, "under")
+})
+
+test_that("min_count gates over on observed and under on expected", {
+  trajs <- c(rep(list(c("A", "B", "C")), 40), rep(list(c("C", "B", "A")), 40))
+  h <- build_hypa(trajs, order = 2L, min_count = 5L)
+  scores <- h$scores
+  over <- scores[scores$anomaly == "over", , drop = FALSE]
+  under <- scores[scores$anomaly == "under", , drop = FALSE]
+  expect_true(all(over$observed >= 5))
+  expect_true(all(under$expected >= 5))
+  # Raising min_count above every expected count removes all deficits.
+  h_hi <- build_hypa(trajs, order = 2L, min_count = 1000L)
+  expect_equal(h_hi$n_anomalous, 0L)
 })
 
 test_that(".hypa_compute_scores handles empty graph", {
@@ -92,7 +154,7 @@ test_that(".hypa_compute_scores handles empty graph", {
 test_that("build_hypa returns net_hypa class", {
   trajs <- list(c("A", "B", "C"), c("A", "B", "D"), c("B", "C", "A"),
                 c("C", "A", "B"), c("A", "C", "B"), c("B", "A", "C"))
-  h <- build_hypa(trajs, k = 1L)
+  h <- build_hypa(trajs, order = 1L)
 
   expect_s3_class(h, "net_hypa")
   expect_equal(h$k, 1L)
@@ -109,7 +171,7 @@ test_that("build_hypa detects anomalies in biased data", {
     replicate(2, c("D", "B", "C"), simplify = FALSE),
     replicate(2, c("C", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05)
 
   # Should find some anomalous paths
   # The A->B->C path is very frequent, may be over-represented
@@ -120,7 +182,7 @@ test_that("build_hypa detects anomalies in biased data", {
 test_that("build_hypa handles k=1 (first-order)", {
   trajs <- list(c("A", "B", "C", "D"), c("A", "C", "B", "D"),
                 c("B", "C", "D", "A"), c("D", "A", "B", "C"))
-  h <- build_hypa(trajs, k = 1L)
+  h <- build_hypa(trajs, order = 1L)
 
   expect_equal(h$k, 1L)
   expect_true(nrow(h$scores) > 0L)
@@ -129,17 +191,74 @@ test_that("build_hypa handles k=1 (first-order)", {
 test_that("build_hypa rejects invalid input", {
   expect_error(build_hypa(42), "data.frame or list")
   # `k` is deprecated; the validator reports against the canonical `order`.
-  expect_error(build_hypa(list(c("A", "B")), k = 0L), "integers >= 1")
+  expect_warning(
+    expect_error(build_hypa(list(c("A", "B")), k = 0L), "integers >= 1"),
+    class = "deprecatedWarning")
   expect_error(build_hypa(list(c("A", "B")), alpha = 0.6),
-               "alpha.*must be in")
+               "alpha.*must be a single number in")
+})
+
+# Regression: defects found by the 2026-10-12 oracle audit.
+.audit_trajs <- list(c("C", "B", "C", "B"), c("B", "B", "A", "A"),
+                     c("C", "A", "C"))
+
+test_that("the fit preserves strengths where the rounded fit stalled", {
+  h <- build_hypa(.audit_trajs, order = 2L, min_count = 1L)
+  layer <- h$by_order[["2"]]
+  m <- sum(layer$adjacency)
+  expect_equal(sum(layer$xi), m^2)
+  expect_true(attr(layer$xi, "fit")$converged)
+  e <- h$scores
+  # B -> C -> B is the only continuation of its source and target blocks.
+  expect_equal(e$expected[e$path == "B -> C -> B"], 1, tolerance = 1e-10)
+  expect_equal(sum(e$expected), m, tolerance = 1e-10)
+})
+
+test_that("a fit that misses its tolerance warns and says so", {
+  set.seed(3)
+  adj <- matrix(stats::rpois(36, 3), 6, 6,
+                dimnames = list(LETTERS[1:6], LETTERS[1:6]))
+  adj[sample(36, 12)] <- 0
+  expect_warning(xi <- .hypa_fit_xi(adj, tol = 0, max_iter = 2L),
+                 class = "nestimate_hypa_no_converge")
+  expect_false(attr(xi, "fit")$converged)
+  expect_equal(attr(xi, "fit")$iterations, 2L)
+})
+
+test_that("min_count must be a single whole number", {
+  expect_error(build_hypa(.audit_trajs, min_count = 1.9), "whole number")
+  expect_error(build_hypa(.audit_trajs, min_count = Inf), "whole number")
+  expect_error(build_hypa(.audit_trajs, min_count = c(1, 100)), "whole number")
+})
+
+test_that("duplicate orders are rejected", {
+  expect_error(build_hypa(.audit_trajs, order = c(2, 2)), "duplicates")
+})
+
+test_that("missing states split trajectories instead of becoming a state", {
+  gap <- build_hypa(list(c("A", "B", NA, "A", "B", "C"), c("A", "B", "C")),
+                    order = 1L, min_count = 1L)$scores
+  expect_false(any(grepl("NA", gap$path)))
+  expect_equal(gap$observed[gap$path == "A -> B"], 3L)
+  expect_false("B -> A" %in% gap$path)
+  literal <- build_hypa(list(c("A", "NA", "B"), c("A", "NA", "B")),
+                        order = 1L, min_count = 1L)$scores
+  expect_true("A -> NA" %in% literal$path)
+})
+
+test_that("labels containing the internal separators are rejected", {
+  expect_error(build_hypa(list(c("A\001B", "C", "D")), min_count = 1L),
+               class = "nestimate_hypa_bad_label")
+  expect_error(build_hypa(list(c("A\002B", "C", "D")), min_count = 1L),
+               class = "nestimate_hypa_bad_label")
 })
 
 test_that("build_hypa alpha parameter affects classification", {
   trajs <- list(c("A", "B", "C"), c("A", "B", "D"), c("B", "C", "A"),
                 c("C", "A", "B"), c("B", "A", "C"), c("A", "C", "B"))
 
-  h1 <- build_hypa(trajs, k = 1L, alpha = 0.05)
-  h2 <- build_hypa(trajs, k = 1L, alpha = 0.49)
+  h1 <- build_hypa(trajs, order = 1L, alpha = 0.05)
+  h2 <- build_hypa(trajs, order = 1L, alpha = 0.49)
 
   # Stricter alpha should find fewer or equal anomalies
   expect_true(h1$n_anomalous <= h2$n_anomalous)
@@ -154,7 +273,7 @@ test_that("HYPA scores are in [0, 1]", {
   trajs <- lapply(seq_len(50L), function(i) {
     sample(LETTERS[1:4], 5, replace = TRUE)
   })
-  h <- build_hypa(trajs, k = 1L)
+  h <- build_hypa(trajs, order = 1L)
 
   expect_true(all(h$scores$p_value >= 0))
   expect_true(all(h$scores$p_value <= 1))
@@ -163,7 +282,7 @@ test_that("HYPA scores are in [0, 1]", {
 test_that("HYPA expected values are positive", {
   trajs <- list(c("A", "B", "C"), c("A", "C", "B"), c("B", "A", "C"),
                 c("C", "B", "A"), c("B", "C", "A"), c("C", "A", "B"))
-  h <- build_hypa(trajs, k = 1L)
+  h <- build_hypa(trajs, order = 1L)
 
   expect_true(all(h$scores$expected >= 0))
 })
@@ -174,14 +293,14 @@ test_that("HYPA expected values are positive", {
 
 test_that("print.net_hypa works", {
   trajs <- list(c("A", "B", "C"), c("B", "C", "A"))
-  h <- build_hypa(trajs, k = 1L)
+  h <- build_hypa(trajs, order = 1L)
   out <- capture.output(print(h))
   expect_true(any(grepl("HYPA", out)))
 })
 
 test_that("summary.net_hypa works", {
   trajs <- list(c("A", "B", "C"), c("B", "C", "A"), c("A", "C", "B"))
-  h <- build_hypa(trajs, k = 1L)
+  h <- build_hypa(trajs, order = 1L)
   out <- capture.output(summary(h))
   expect_true(any(grepl("HYPA", out)))
 })
@@ -232,7 +351,7 @@ test_that("summary.net_hypa returns direction-specific tail probability", {
 test_that("build_hypa handles data.frame input", {
   df <- data.frame(T1 = c("A", "B", "C"), T2 = c("B", "C", "A"),
                    T3 = c("C", "A", "B"))
-  h <- build_hypa(df, k = 1L)
+  h <- build_hypa(df, order = 1L)
   expect_s3_class(h, "net_hypa")
 })
 
@@ -244,7 +363,7 @@ test_that("build_hypa handles data.frame input", {
 test_that("build_hypa stops when no valid trajectories", {
   # All single-state entries: parsed trajectories have < 2 states each
   df <- data.frame(T1 = c("A", "B"), stringsAsFactors = FALSE)
-  expect_error(build_hypa(df, k = 1L), "No valid trajectories")
+  expect_error(build_hypa(df, order = 1L), "No valid trajectories")
 })
 
 # --- build_hypa: no edges at given order (paths too short) ---
@@ -252,7 +371,7 @@ test_that("build_hypa stops when no edges at requested order k", {
   # k=3 requires 4-grams; trajectories of length 3 produce only 1-grams (k=1)
   # and 2-grams (k=2) but not 3-grams as transitions
   trajs <- list(c("A", "B", "C"), c("B", "C", "D"))
-  expect_error(build_hypa(trajs, k = 3L), "No edges at")
+  expect_error(build_hypa(trajs, order = 3L), "No edges at")
 })
 
 # --- summary.net_hypa with anomalies displays anomalous paths ---
@@ -262,7 +381,7 @@ test_that("summary.net_hypa displays anomalous paths when present", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2,  c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
   out <- capture.output(summary(h))
   # Either found anomalies or printed "No anomalous paths detected."
   expect_true(any(grepl("Anomalous|anomalous|No anomalous", out,
@@ -279,7 +398,7 @@ test_that("pathways.net_hypa returns character vector", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2,  c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
   pw <- pathways(h)
   expect_true(is.character(pw))
 })
@@ -289,7 +408,7 @@ test_that("pathways.net_hypa type='over' returns over-represented paths", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2,  c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
   pw_all  <- pathways(h, type = "all")
   pw_over <- pathways(h, type = "over")
   expect_true(length(pw_over) <= length(pw_all))
@@ -300,14 +419,14 @@ test_that("pathways.net_hypa type='under' returns under-represented paths", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2,  c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
   pw_under <- pathways(h, type = "under")
   expect_true(is.character(pw_under))
 })
 
 test_that("pathways.net_hypa returns empty when no anomalies", {
   trajs <- list(c("A", "B", "C"), c("B", "C", "A"))
-  h <- build_hypa(trajs, k = 1L, alpha = 1e-10)
+  h <- build_hypa(trajs, order = 1L, alpha = 1e-10)
   pw <- pathways(h)
   # With near-zero alpha threshold, likely no anomalies
   expect_true(is.character(pw))
@@ -322,7 +441,7 @@ test_that("build_hypa stores $over and $under data frames", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2,  c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
 
   expect_true(is.data.frame(h$over))
   expect_true(is.data.frame(h$under))
@@ -345,7 +464,7 @@ test_that("build_hypa pre-sorts scores: anomalous first", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2,  c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
 
   if (h$n_anomalous > 0L && nrow(h$scores) > h$n_anomalous) {
     # Anomalous rows should come before normal rows
@@ -362,7 +481,7 @@ test_that("summary.net_hypa respects n parameter", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2,  c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
   out <- capture.output(summary(h, n = 2L))
   expect_true(any(grepl("HYPA", out)))
 })
@@ -372,7 +491,7 @@ test_that("summary.net_hypa shows over/under counts", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2,  c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
   out <- capture.output(summary(h))
   expect_true(any(grepl("over:", out)))
   expect_true(any(grepl("under:", out)))
@@ -391,7 +510,7 @@ test_that("p_adjust='none' matches original behavior (no correction)", {
     replicate(2, c("D", "B", "C"), simplify = FALSE),
     replicate(2, c("C", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L,
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L,
                   p_adjust = "none")
 
   expect_equal(h$p_adjust, "none")
@@ -401,14 +520,15 @@ test_that("p_adjust='none' matches original behavior (no correction)", {
   expect_equal(h$scores$p_adjusted_over, h$scores$p_over)
 })
 
-test_that("default BH adjustment produces p_adjusted columns in scores", {
+test_that("BH adjustment produces p_adjusted columns in scores", {
   trajs <- c(
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(5, c("A", "B", "D"), simplify = FALSE),
     replicate(5, c("C", "B", "A"), simplify = FALSE),
     replicate(2, c("D", "B", "C"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L,
+                  p_adjust = "BH")
 
   expect_equal(h$p_adjust, "BH")
   expect_true("p_adjusted_under" %in% names(h$scores))
@@ -435,9 +555,9 @@ test_that("BH adjustment can differ from no correction on biased data", {
     replicate(3, c("B", "C", "D"), simplify = FALSE)
   )
 
-  h_none <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L,
+  h_none <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L,
                        p_adjust = "none")
-  h_bh   <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L,
+  h_bh   <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L,
                        p_adjust = "BH")
 
   # BH should be at least as conservative as none (fewer or equal anomalies)
@@ -455,9 +575,9 @@ test_that("bonferroni is more conservative than BH", {
     replicate(3, c("B", "C", "D"), simplify = FALSE)
   )
 
-  h_bh   <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L,
+  h_bh   <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L,
                        p_adjust = "BH")
-  h_bonf <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L,
+  h_bonf <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L,
                        p_adjust = "bonferroni")
 
   # Bonferroni should be at least as conservative as BH
@@ -477,7 +597,7 @@ test_that("$over and $under data frames have p_adjusted columns", {
     replicate(50, c("A", "B", "C"), simplify = FALSE),
     replicate(2, c("A", "B", "D"), simplify = FALSE)
   )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+  h <- build_hypa(trajs, order = 2L, alpha = 0.05, min_count = 1L)
 
   # $over and $under should have p_adjusted columns as subsets of scores
   if (nrow(h$over) > 0L) {
@@ -492,19 +612,19 @@ test_that("$over and $under data frames have p_adjusted columns", {
 
 test_that("invalid p_adjust method errors", {
   trajs <- list(c("A", "B", "C"), c("B", "C", "A"))
-  expect_error(build_hypa(trajs, k = 1L, p_adjust = "invalid_method"),
+  expect_error(build_hypa(trajs, order = 1L, p_adjust = "invalid_method"),
                "p_adjust.*must be one of")
-  expect_error(build_hypa(trajs, k = 1L, p_adjust = 42),
+  expect_error(build_hypa(trajs, order = 1L, p_adjust = 42),
                "p_adjust.*must be one of")
-  expect_error(build_hypa(trajs, k = 1L, p_adjust = c("BH", "bonferroni")),
+  expect_error(build_hypa(trajs, order = 1L, p_adjust = c("BH", "bonferroni")),
                "p_adjust.*must be one of")
 })
 
 test_that("p_adjust stored in result object", {
   trajs <- list(c("A", "B", "C"), c("B", "C", "A"), c("A", "C", "B"))
-  h_bh <- build_hypa(trajs, k = 1L, p_adjust = "BH")
-  h_none <- build_hypa(trajs, k = 1L, p_adjust = "none")
-  h_bonf <- build_hypa(trajs, k = 1L, p_adjust = "bonferroni")
+  h_bh <- build_hypa(trajs, order = 1L, p_adjust = "BH")
+  h_none <- build_hypa(trajs, order = 1L, p_adjust = "none")
+  h_bonf <- build_hypa(trajs, order = 1L, p_adjust = "bonferroni")
 
   expect_equal(h_bh$p_adjust, "BH")
   expect_equal(h_none$p_adjust, "none")
@@ -513,41 +633,28 @@ test_that("p_adjust stored in result object", {
 
 test_that("print.net_hypa shows p_adjust", {
   trajs <- list(c("A", "B", "C"), c("B", "C", "A"))
-  h <- build_hypa(trajs, k = 1L, p_adjust = "BH")
+  h <- build_hypa(trajs, order = 1L, p_adjust = "BH")
   out <- capture.output(print(h))
   expect_true(any(grepl("p_adjust=BH", out)))
 
-  h_none <- build_hypa(trajs, k = 1L, p_adjust = "none")
+  h_none <- build_hypa(trajs, order = 1L, p_adjust = "none")
   out_none <- capture.output(print(h_none))
   expect_true(any(grepl("p_adjust=none", out_none)))
 })
 
 test_that("summary.net_hypa shows p_adjust", {
   trajs <- list(c("A", "B", "C"), c("B", "C", "A"), c("A", "C", "B"))
-  h <- build_hypa(trajs, k = 1L, p_adjust = "bonferroni")
+  h <- build_hypa(trajs, order = 1L, p_adjust = "bonferroni")
   out <- capture.output(summary(h))
   expect_true(any(grepl("p_adjust: bonferroni", out)))
 })
 
-test_that("two-sided correction adjusts under and over separately", {
-  # Create data with enough edges to see the effect of separate adjustments
-  set.seed(123)
-  trajs <- c(
-    replicate(60, c("A", "B", "C"), simplify = FALSE),
-    replicate(3, c("A", "B", "D"), simplify = FALSE),
-    replicate(3, c("C", "B", "A"), simplify = FALSE),
-    replicate(3, c("D", "B", "C"), simplify = FALSE),
-    replicate(3, c("A", "C", "D"), simplify = FALSE),
-    replicate(3, c("D", "C", "A"), simplify = FALSE)
-  )
-  h <- build_hypa(trajs, k = 2L, alpha = 0.05, min_count = 1L)
+# "two-sided correction adjusts under and over separately" (against stats::p.adjust()) moved to
+# tests/equivalence/test-build_hypa.R.
 
-  # Verify that p_adjusted_under and p_adjusted_over are adjusted separately
-  # by checking they equal p.adjust applied to the raw values
-  raw_p_under <- h$scores$p_under
-  raw_p_over <- h$scores$p_over
-  expect_equal(h$scores$p_adjusted_under,
-               stats::p.adjust(raw_p_under, method = "BH"))
-  expect_equal(h$scores$p_adjusted_over,
-               stats::p.adjust(raw_p_over, method = "BH"))
+test_that("p_adjust defaults to none (LaRock et al. 2020 apply no correction)", {
+  trajs <- list(c("A", "B", "C"), c("A", "B", "C"), c("B", "C", "A"))
+  h <- build_hypa(trajs, order = 2L, min_count = 1L)
+  expect_equal(h$p_adjust, "none")
+  expect_equal(h$scores$p_adjusted_over, h$scores$p_over)
 })

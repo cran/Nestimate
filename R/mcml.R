@@ -8,31 +8,41 @@
 # Field access (`$weights`, `$inits`, `$labels`, `$data`) is unchanged.
 .mcml_layer <- function(weights, inits, labels, data = NULL) {
   if (!is.matrix(weights) || !is.numeric(weights)) {
-    stop("'weights' must be a numeric matrix.", call. = FALSE)
+    stop(errorCondition(
+      "'weights' must be a numeric matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (nrow(weights) != ncol(weights)) {
-    stop("'weights' must be a square matrix.", call. = FALSE)
+    stop(errorCondition(
+      "'weights' must be a square matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
   .validate_mcml_matrix(weights)
   if (!is.character(labels) || length(labels) != nrow(weights) ||
       any(is.na(labels)) || any(!nzchar(labels))) {
-    stop("'labels' must be a non-missing character vector with one value per node.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'labels' must be a non-missing character vector with one value per node.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (anyDuplicated(labels)) {
-    stop("'labels' must be unique.", call. = FALSE)
+    stop(errorCondition(
+      "'labels' must be unique.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.null(inits)) {
     if (!is.numeric(inits) || length(inits) != length(labels) ||
         any(is.na(inits) | !is.finite(inits))) {
-      stop("'inits' must be a finite numeric vector with one value per node.",
-           call. = FALSE)
+      stop(errorCondition(
+        "'inits' must be a finite numeric vector with one value per node.",
+        class = "nestimate_bad_input", call = NULL))
     }
     if (!is.null(names(inits))) {
       missing_inits <- setdiff(labels, names(inits))
       extra_inits <- setdiff(names(inits), labels)
       if (length(missing_inits) > 0L || length(extra_inits) > 0L) {
-        stop("'inits' names must match layer labels.", call. = FALSE)
+        stop(errorCondition(
+          "'inits' names must match layer labels.",
+          class = "nestimate_bad_input", call = NULL))
       }
       inits <- inits[labels]
     } else {
@@ -46,13 +56,6 @@
 
 
 #' @rdname build_mcml
-#' @section Methods:
-#' * \code{print.mcml_layer()}: Compact view of one mcml layer (the macro layer or a single within-cluster network): a header line with the node and non-zero edge counts and the weight range, the rounded weight matrix, the initial probabilities as a bar chart, and the dimensions of any attached data -- rather than the raw list contents.
-#' @param ... In \code{print.mcml()}, \code{print.mcml_layer()} and \code{summary.mcml()}: Unsupported. Supplying unused arguments raises an error.
-#' @param object For the \code{summary()} method: an object of class \code{mcml}.
-#' @return In \code{print.mcml_layer()}: The input \code{mcml_layer}, invisibly.
-#' @return In \code{print.mcml()}: The input object, invisibly.
-#' @return In \code{summary.mcml()}: A tidy data frame with one row per cluster and columns \code{cluster}, \code{size}, \code{within_total}, \code{between_out}, \code{between_in}. For undirected macro networks the in/out split is not meaningful, so \code{between_out} reports total incident weight and \code{between_in} is \code{NA}. The data frame is returned silently \emph{without} printing the full object -- call \code{print(object)} explicitly if you want the verbose dump.
 #' @export
 print.mcml_layer <- function(x, ...) {
   .mcml_check_unused_dots("print.mcml_layer", ...)
@@ -61,7 +64,17 @@ print.mcml_layer <- function(x, ...) {
     cat("MCML layer  [empty]\n"); return(invisible(x))
   }
 
-  cat("MCML layer (transition probabilities)  [directed]\n")
+  # A layer stores no type: the header describes the matrix as it is. Rows
+  # that each sum to 1 are transition probabilities; anything else (raw
+  # counts, co-occurrence counts, aggregates) is reported as weights.
+  rs <- rowSums(w)
+  is_prob <- all(w >= 0) && all(abs(rs[rs != 0] - 1) < 1e-8) && any(rs != 0)
+  if (is_prob) {
+    cat("MCML layer (transition probabilities)  [directed]\n")
+  } else {
+    cat(sprintf("MCML layer (weights)  [%s]\n",
+                if (isSymmetric(unname(w))) "symmetric" else "directed"))
+  }
   cat(sprintf("  Nodes: %d  |  Non-zero edges: %d\n",
               nrow(w), sum(w != 0)))
 
@@ -90,11 +103,12 @@ print.mcml_layer <- function(x, ...) {
     ord   <- order(init, decreasing = TRUE)
     bar_w <- 40L
     max_v <- max(init, na.rm = TRUE)
-    for (i in ord) {
-      bars <- if (is.finite(max_v) && max_v > 0)
-        strrep("#", round(init[i] / max_v * bar_w)) else ""
-      cat(sprintf("  %-14s  %.3f  %s\n", nm[i], init[i], bars))
+    bars <- if (is.finite(max_v) && max_v > 0) {
+      strrep("#", round(init[ord] / max_v * bar_w))
+    } else {
+      rep("", length(ord))
     }
+    cat(sprintf("  %-14s  %.3f  %s\n", nm[ord], init[ord], bars), sep = "")
   }
 
   # ---- Data dimensions ----
@@ -113,30 +127,35 @@ print.mcml_layer <- function(x, ...) {
 # 1. Edge Weight Aggregation
 # ==============================================================================
 
-#' Aggregate Edge Weights
+#' Aggregate edge weights into one value
 #'
-#' Aggregates a vector of edge weights using various methods.
-#' Compatible with igraph's edge.attr.comb parameter.
+#' @description
+#' `net_aggregate_weights()` reduces a vector of edge weights to one number:
+#' their sum, mean, median, maximum, minimum, product, density or geometric
+#' mean. Missing and zero weights are removed first, so every method works on
+#' the edges that are present. [cluster_summary()] and [build_mcml()] use it to
+#' combine the edges between two clusters into one cluster-level weight.
 #'
-#' @param w Numeric vector of finite edge weights. \code{NA} and zero weights
-#'   are excluded before aggregation, so every method (including
-#'   \code{"density"}, \code{"min"}, \code{"max"}, \code{"prod"},
-#'   \code{"geomean"}) operates on the non-zero, non-\code{NA} subset.
-#' @param method Single aggregation method: "sum", "mean", "median", "max",
-#'   "min", "prod", "density", or "geomean". Because zeros are stripped first,
-#'   \code{"density"} (\code{sum(w) / n_possible}) and \code{"mean"}
-#'   (\code{sum(w) / number of non-zero edges}) return the \emph{same} value
-#'   whenever the block is fully dense -- i.e. when the count of non-zero
-#'   edges equals \code{n_possible}. They diverge only when zero/\code{NA}
-#'   edges are present (then \code{"density"} divides by the larger
-#'   \code{n_possible}, \code{"mean"} by the smaller non-zero count).
-#' @param n_possible Optional single finite numeric number of possible edges
-#'   for density calculation. When omitted, \code{"density"} falls back to
-#'   \code{sum(w) / length(w)} on the non-zero subset (equivalent to
-#'   \code{"mean"}); supply \code{n_possible} (e.g. the block size
-#'   \code{n_i * n_j}) for a true edge density.
-#' @return A single numeric value: the chosen aggregation of the non-zero,
-#'   non-\code{NA} weights, or \code{0} when none remain.
+#' @param w The edge weights, a numeric vector. `NA` is allowed and removed
+#'   with the zeros; an infinite value raises an error.
+#' @param method How to combine the weights: `"sum"` (default), `"mean"`,
+#'   `"median"`, `"max"`, `"min"`, `"prod"`, `"density"` or `"geomean"`. A
+#'   single value; any other raises an error. `"density"` divides the sum by
+#'   `n_possible`, and `"mean"` by the number of non-zero weights, so the two
+#'   agree when every possible edge is present, and `"density"` is the
+#'   smaller when some are zero or missing. `"geomean"` is the geometric mean of the
+#'   positive weights; negative weights are left out, and the result is `0`
+#'   when none is positive.
+#' @param n_possible For `method = "density"`: the number of possible edges,
+#'   such as the block size `n_i * n_j` of two clusters, a single finite
+#'   number. Default `NULL`, under which (as with a value of 0 or less)
+#'   `"density"` returns the mean of the non-zero weights. Other methods
+#'   ignore it.
+#' @return A single number: the chosen aggregate of the non-zero, non-missing
+#'   weights, or `0` when none remain.
+#' @details
+#' `"sum"`, `"prod"`, `"min"`, `"max"`, `"mean"` and `"median"` mean what
+#' they mean in igraph's `edge.attr.comb` argument.
 #' @export
 #' @examples
 #' w <- c(0.5, 0.8, 0.3, 0.9)
@@ -146,24 +165,30 @@ print.mcml_layer <- function(x, ...) {
 #' net_aggregate_weights(w, "density", n_possible = 9)  # 2.5 / 9
 net_aggregate_weights <- function(w, method = "sum", n_possible = NULL) {
   if (!is.numeric(w)) {
-    stop("'w' must be a numeric vector.", call. = FALSE)
+    stop(errorCondition("'w' must be a numeric vector.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (any(!is.na(w) & !is.finite(w))) {
-    stop("'w' must contain only finite values or NA.", call. = FALSE)
+    stop(errorCondition("'w' must contain only finite values or NA.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.character(method) || length(method) != 1L || is.na(method)) {
-    stop("'method' must be a single non-missing character value.", call. = FALSE)
+    stop(errorCondition(
+      "'method' must be a single non-missing character value.",
+      class = "nestimate_bad_input", call = NULL))
   }
   valid_methods <- c("sum", "mean", "median", "max", "min",
                      "prod", "density", "geomean")
   if (!method %in% valid_methods) {
-    stop("Unknown method: ", method, call. = FALSE)
+    stop(errorCondition(paste0("Unknown method: ", method),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.null(n_possible) &&
       (!is.numeric(n_possible) || length(n_possible) != 1L ||
        is.na(n_possible) || !is.finite(n_possible))) {
-    stop("'n_possible' must be a single finite numeric value or NULL.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'n_possible' must be a single finite numeric value or NULL.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # Remove NA and zero weights
@@ -186,7 +211,9 @@ net_aggregate_weights <- function(w, method = "sum", n_possible = NULL) {
       pos_w <- w[w > 0]
       if (length(pos_w) == 0) 0 else exp(mean(log(pos_w)))
     },
-    stop("Unknown method: ", method, call. = FALSE)
+    stop(errorCondition(
+      paste0("Unknown method: ", method),
+      class = "nestimate_bad_input", call = NULL))
   )
 }
 
@@ -195,110 +222,119 @@ net_aggregate_weights <- function(w, method = "sum", n_possible = NULL) {
 # 2. Cluster Summary (Between/Within Aggregates)
 # ==============================================================================
 
-#' Cluster Summary Statistics
+#' Aggregate a network's weights to clusters of nodes
 #'
-#' Aggregates node-level network weights to cluster-level summaries. Computes
-#' both between-cluster transitions (how clusters connect to each other) and
-#' within-cluster transitions (how nodes connect within each cluster).
+#' @description
+#' `cluster_summary()` aggregates a node-level weight matrix to clusters of
+#' nodes and returns an `mcml` object with two levels: a macro network whose
+#' entry (i, j) combines every edge from a node of cluster i to a node of
+#' cluster j (the diagonal combines the edges inside a cluster), and one
+#' within-cluster network per cluster, the submatrix of its nodes. It takes a
+#' weight matrix, a `netobject`, a bare `cograph_network` or a `tna` model,
+#' and the clusters as a membership vector, a node-to-cluster data frame or a
+#' named list. This is the matrix route of Multi-Cluster Multi-Level (MCML)
+#' analysis; [build_mcml()] calls it for matrix input.
 #'
-#' This is the core function for Multi-Cluster Multi-Level (MCML) analysis.
-#' Use \code{as_tna()} to convert results to tna objects for further
-#' analysis with the tna package.
+#' The macro weights are arithmetic aggregates (see `method`) of weights that
+#' already exist. They are not row-normalised and are not the transition
+#' probabilities of a process over clusters: the transitions between
+#' clusters can be counted only from the sequences, which [build_mcml()]
+#' does (its default `type = "tna"` gives transition probabilities between
+#' clusters). \code{\link[=as_tna]{as_tna()}} keeps the macro weights as
+#' they are and does not normalise them.
 #'
-#' @param x Network input. Accepts multiple formats:
+#' @param x The node-level network: a numeric square matrix whose row and
+#'   column names (identical, in the same order) label the nodes, with
+#'   finite weights such as transition counts, co-occurrence frequencies or
+#'   probabilities; a `netobject` from [build_network()] or a bare
+#'   `cograph_network`, whose weight matrix is used; or a `tna` model, whose
+#'   weights are used. An `mcml` object is returned unchanged. A matrix
+#'   without names labels its nodes `"1"`, `"2"`, ....
+#' @param clusters The cluster of each node, required (`NULL`, the default,
+#'   raises an error; [build_mcml()] is the verb that reads clusters from a
+#'   `netobject`'s node table). Accepted forms:
 #'   \describe{
-#'     \item{matrix}{Numeric adjacency/weight matrix. Row and column names are
-#'       used as node labels. Values represent edge weights (e.g., transition
-#'       counts, co-occurrence frequencies, or probabilities).}
-#'     \item{netobject}{A network object built by \code{\link{build_network}}.
-#'       Its weight matrix \code{x$weights} is aggregated; a bare
-#'       \code{cograph_network} is coerced to a netobject first.}
-#'     \item{tna}{A tna object from the tna package. Extracts \code{x$weights}.}
-#'     \item{mcml}{An \code{mcml} object is returned unchanged.}
+#'     \item{membership vector}{One value per node, in the order of the
+#'       matrix rows, such as `c(1, 1, 2, 2, 3, 3)` or `c("A", "A", "B")`. A
+#'       named vector is matched to the nodes by name instead. Numeric values
+#'       give clusters in sorted order, character values in order of first
+#'       appearance.}
+#'     \item{data frame}{Node names in the first column, cluster names in the
+#'       second, such as
+#'       `data.frame(node = c("A", "B", "C"), group = c("G1", "G1", "G2"))`;
+#'       the clusters come in alphabetical order.}
+#'     \item{named list}{Cluster names mapped to their nodes, such as
+#'       `list(Alpha = c("A", "B"), Beta = c("C", "D"))`; the clusters keep
+#'       the list's order.}
 #'   }
-#'
-#' @param clusters Cluster/group assignments for nodes. Accepts multiple formats:
+#'   Every node must belong to exactly one cluster: an unknown node, a node
+#'   listed twice, a node left out or an empty cluster raises an error.
+#' @param method How the edges between (or within) two clusters are combined
+#'   into one weight, with [net_aggregate_weights()]; zero edges are left out
+#'   first.
 #'   \describe{
-#'     \item{NULL}{(default) Not usable here: \code{clusters} is required and
-#'       \code{NULL} raises an error. Auto-detection of a cluster column in a
-#'       \code{netobject}'s node table happens in \code{\link{build_mcml}},
-#'       which then calls this function with the detected assignment.}
-#'     \item{vector}{Cluster membership for each node, in the same order as the
-#'       matrix rows/columns. Can be numeric (1, 2, 3) or character ("A", "B").
-#'       Cluster names will be derived from unique values.
-#'       Example: \code{c(1, 1, 2, 2, 3, 3)} assigns first two nodes to cluster 1.}
-#'     \item{data.frame}{A data frame where the first column contains node names
-#'       and the second column contains group/cluster names.
-#'       Example: \code{data.frame(node = c("A", "B", "C"), group = c("G1", "G1", "G2"))}}
-#'     \item{named list}{Explicit mapping of cluster names to node labels.
-#'       List names become cluster names, values are character vectors of node
-#'       labels that must match matrix row/column names.
-#'       Example: \code{list(Alpha = c("A", "B"), Beta = c("C", "D"))}}
-#'   }
-#'
-#' @param method Aggregation method for combining edge weights within/between
-#'   clusters. Controls how multiple node-to-node edges are summarized:
-#'   \describe{
-#'     \item{"sum"}{(default) Sum of all edge weights. Best for count data
-#'       (e.g., transition frequencies). Preserves total flow.}
-#'     \item{"mean"}{Average edge weight. Best when cluster sizes differ and
-#'       you want to control for size. Note: when input is already a transition
-#'       matrix (rows sum to 1), "mean" avoids size bias.
-#'       Example: cluster with 5 nodes won't have 5x the weight of cluster with 1 node.}
-#'     \item{"median"}{Median edge weight. Robust to outliers.}
-#'     \item{"max"}{Maximum edge weight. Captures strongest connection.}
-#'     \item{"min"}{Minimum edge weight. Captures weakest connection.}
-#'     \item{"density"}{Sum of (non-zero) edge weights divided by the number
-#'       of possible edges between the two clusters (\code{n_i * n_j}).
-#'       Normalizes by cluster size combinations. Because zero/\code{NA}
-#'       edges are stripped before aggregation, this equals \code{"mean"}
-#'       exactly when the cluster-pair block is fully dense (no zero edges),
-#'       and is strictly smaller than \code{"mean"} when zero edges are
-#'       present (it divides by the larger possible-edge count).}
-#'     \item{"geomean"}{Geometric mean of positive weights. Useful for
+#'     \item{`"sum"`}{(default) The total weight, which keeps the total flow.
+#'       Suits counts such as transition frequencies.}
+#'     \item{`"mean"`}{The mean weight, so a cluster of 5 nodes does not get
+#'       5 times the weight of a cluster of 1. Suits a matrix of
+#'       probabilities (rows summing to 1), where a sum would grow with
+#'       cluster size.}
+#'     \item{`"median"`}{The median weight, less affected by a few extreme
+#'       weights.}
+#'     \item{`"max"`}{The strongest connection.}
+#'     \item{`"min"`}{The weakest connection.}
+#'     \item{`"density"`}{The total weight divided by the number of possible
+#'       edges between the two clusters (`n_i * n_j`). It equals `"mean"`
+#'       when the block has no zero edges and is smaller than it when it has
+#'       some.}
+#'     \item{`"geomean"`}{The geometric mean of the positive weights, for
 #'       multiplicative processes.}
 #'   }
+#' @param directed Whether the network is directed, so that A->B and B->A are
+#'   separate edges. Default `TRUE`. `FALSE` replaces the matrix by the mean
+#'   of it and its transpose before aggregating, which makes every layer
+#'   symmetric; each undirected edge then counts once, so a cluster's macro
+#'   self-loop aggregates the upper triangle of its block with the diagonal
+#'   (and `"density"` divides by its `n_i (n_i + 1) / 2` possible edges).
+#' @param compute_within Whether to build the within-cluster networks, one
+#'   n_i x n_i matrix per cluster. Default `TRUE`; `FALSE` skips them when
+#'   only the macro network is needed, and [summary()] then reports their
+#'   totals as `NA`.
 #'
-#' @param directed Logical. If \code{TRUE} (default), treat network as directed.
-#'   A->B and B->A are separate edges. If \code{FALSE}, edges are undirected
-#'   and the matrix is symmetrized before processing.
-#'
-#' @param compute_within Logical. If \code{TRUE} (default), compute within-cluster
-#'   transition matrices for each cluster. Each cluster gets its own n_i x n_i
-#'   matrix showing internal node-to-node transitions.
-#'   Set to \code{FALSE} to skip this computation for better performance when
-#'   only between-cluster summary is needed.
-#'
-#' @return An \code{mcml} object (S3 class): a list with
+#' @return An `mcml` object. Print it for the aggregation method, the node
+#'   and cluster counts, the clusters and the macro weights; [summary()]
+#'   returns a data frame with one row per cluster with its size, total absolute
+#'   within-cluster weight and between-cluster weight sent and received
+#'   (described under [build_mcml()]);
+#'   \code{\link[=as_tna]{as_tna()}} turns the layers into a `netobject_group`;
+#'   [simplicial_features()] summarises the topology of each within-cluster
+#'   network. [macro_network()], which opens chosen clusters into their
+#'   states, needs an `mcml` built from sequences by [build_mcml()]; on this
+#'   result it raises an error of class `nestimate_no_expand_source`. The
+#'   object's fields:
 #'   \describe{
-#'     \item{macro}{An \code{mcml_layer} holding the cluster-level network:
-#'       \code{$weights}, the k x k matrix whose entry (i, j) is the
-#'       aggregation (per \code{method}) of all edges from nodes in cluster i
-#'       to nodes in cluster j, with the diagonal holding the within-cluster
-#'       edges -- pure arithmetic, no row normalization; \code{$inits}, the
-#'       length-k column sums of that matrix normalized to sum to 1;
-#'       \code{$labels}, the cluster names; and \code{$data}, \code{NULL} on
-#'       this path.}
-#'     \item{clusters}{Named list with one \code{mcml_layer} per cluster.
-#'       Its \code{$weights} is the n_i x n_i submatrix of the nodes in that
-#'       cluster and its \code{$inits} the normalized column sums of that
-#'       submatrix. \code{NULL} when \code{compute_within = FALSE}.}
-#'     \item{cluster_members}{Named list mapping cluster names to their member
-#'       node labels, e.g.
-#'       \code{list(A = c("n1", "n2"), B = c("n3", "n4", "n5"))}.}
-#'     \item{edges}{\code{NULL} on this path -- a matrix carries no node-level
-#'       transitions. The sequence and edge-list paths of
-#'       \code{\link{build_mcml}} fill in a tidy edge table here.}
-#'     \item{meta}{List with \code{type} (always \code{"aggregate"} here),
-#'       \code{method}, \code{directed}, \code{n_nodes}, \code{n_clusters},
-#'       \code{cluster_sizes} (named integer vector) and \code{source}
-#'       (\code{"matrix"}).}
+#'     \item{macro}{The cluster-level layer (class `mcml_layer`): `weights`,
+#'       the k x k matrix of aggregated weights, diagonal included and rows
+#'       not normalised; `inits`, the column sums of that matrix normalised
+#'       to sum to 1 (equal shares when every weight is zero); `labels`, the
+#'       cluster names; and `data`, `NULL` on this route.}
+#'     \item{clusters}{A named list of one `mcml_layer` per cluster: the
+#'       n_i x n_i submatrix of its nodes, self-loops included, and its
+#'       normalised column sums as `inits` (1 for a single-node cluster).
+#'       `NULL` when `compute_within = FALSE`.}
+#'     \item{cluster_members}{A named list of each cluster's node labels,
+#'       such as `list(A = c("n1", "n2"), B = c("n3", "n4", "n5"))`.}
+#'     \item{edges}{`NULL`: a matrix carries no node-level transitions. The
+#'       sequence and edge-list routes of [build_mcml()] fill it.}
+#'     \item{meta}{A list with `type` (always `"aggregate"` here), `method`,
+#'       `directed`, `n_nodes`, `n_clusters`, `cluster_sizes` (a named
+#'       integer vector) and `source` (`"matrix"`).}
 #'   }
 #'
 #' @details
 #' ## Workflow
 #'
-#' Typical MCML analysis workflow:
+#' A typical MCML analysis:
 #' \preformatted{
 #' # 1. Create the node-level network
 #' net <- build_network(data, method = "relative")
@@ -314,33 +350,28 @@ net_aggregate_weights <- function(w, method = "sum", n_possible = NULL) {
 #' nets <- as_tna(cs)
 #' }
 #'
-#' ## Between-Cluster Matrix Structure
+#' ## The macro matrix
 #'
-#' The \code{macro$weights} matrix has clusters as both rows and columns:
-#' \itemize{
-#'   \item Off-diagonal (row i, col j): Aggregated weight from cluster i to cluster j
-#'   \item Diagonal (row i, col i): Within-cluster total (aggregation of internal edges)
-#' }
+#' The macro matrix has clusters as both rows and columns. An off-diagonal
+#' entry (i, j) is the aggregated weight from cluster i to cluster j; a
+#' diagonal entry (i, i) aggregates the edges inside cluster i.
 #'
-#' Rows are NOT normalized. Entries are elementwise aggregates produced by
-#' \code{method}. If the caller wants probabilities, they should normalize
-#' downstream (e.g. via \code{as_tna()}). Mixing an arithmetic aggregation
-#' with row-normalization here (the old \code{type = "tna"} combined with
-#' \code{method = "min"} / \code{"mean"} etc.) produces numbers that sum to 1
-#' per row but are not a probability distribution over any process; that
-#' silently-wrong combination is why \code{type} was removed from the matrix
-#' path. The sequence and edgelist paths of \code{build_mcml()} keep
-#' \code{type}, where the aggregation is always counts and the post-processing
-#' chooses between well-defined network constructions.
+#' Rows are not normalised: each entry is the aggregate `method` produces.
+#' Row-normalising an arithmetic aggregate here (the old `type = "tna"`
+#' combined with `method = "min"`, `"mean"` and so on) gave rows that sum to
+#' 1 but are not a probability distribution over any process, which is why
+#' `type` was removed from the matrix route. The sequence and edge-list
+#' routes of [build_mcml()] keep `type`: there the aggregate is always a
+#' count, and `type` chooses between well-defined network constructions.
 #'
 #' ## Choosing method
 #'
 #' \tabular{lll}{
-#'   \strong{Input data} \tab \strong{Recommended method} \tab \strong{Reason} \cr
-#'   Edge counts \tab \code{"sum"} \tab Preserves total flow between clusters \cr
-#'   Transition matrix \tab \code{"mean"} \tab Avoids cluster size bias \cr
+#'   \strong{Input data} \tab \strong{Suggested method} \tab \strong{Reason} \cr
+#'   Edge counts \tab \code{"sum"} \tab Keeps the total flow between clusters \cr
+#'   Transition matrix \tab \code{"mean"} \tab Avoids cluster-size bias \cr
 #'   Correlation matrix \tab \code{"mean"} \tab Average correlations \cr
-#'   Dense weighted \tab \code{"max"} / \code{"median"} \tab Robust summary \cr
+#'   Dense weighted \tab \code{"max"} / \code{"median"} \tab Less sensitive to single weights \cr
 #' }
 #'
 #' @export
@@ -406,12 +437,26 @@ cluster_summary <- function(x,
                                        "min", "density", "geomean"),
                             directed = TRUE,
                             compute_within = TRUE) {
+  # the result keeps the colours of the network it came from
+  call <- match.call(expand.dots = TRUE)
+  call[[1L]] <- .cluster_summary_impl
+  .carry_state_colors(eval(call, parent.frame()), x)
+}
+
+.cluster_summary_impl <- function(x,
+                            clusters = NULL,
+                            method = c("sum", "mean", "median", "max",
+                                       "min", "density", "geomean"),
+                            directed = TRUE,
+                            compute_within = TRUE) {
   if (!is.logical(directed) || length(directed) != 1L || is.na(directed)) {
-    stop("'directed' must be TRUE or FALSE.", call. = FALSE)
+    stop(errorCondition("'directed' must be TRUE or FALSE.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.logical(compute_within) || length(compute_within) != 1L ||
       is.na(compute_within)) {
-    stop("'compute_within' must be TRUE or FALSE.", call. = FALSE)
+    stop(errorCondition("'compute_within' must be TRUE or FALSE.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # If already an mcml object, return as-is
@@ -419,7 +464,7 @@ cluster_summary <- function(x,
     return(x) # nocov
   }
 
-  method <- match.arg(method)
+  method <- .ho_match_arg(method, "method")
 
   # Store original for cluster extraction
   x_orig <- x
@@ -437,15 +482,18 @@ cluster_summary <- function(x,
   }
 
   if (is.null(clusters)) {
-    stop("clusters argument is required", call. = FALSE)
+    stop(errorCondition("clusters argument is required",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # Validate input matrix
   if (!is.matrix(mat) || !is.numeric(mat)) {
-    stop("x must be a netobject, tna object, or numeric matrix", call. = FALSE) # nocov
+    stop(errorCondition("x must be a netobject, tna object, or numeric matrix",
+      class = "nestimate_bad_input", call = NULL)) # nocov
   }
   if (nrow(mat) != ncol(mat)) {
-    stop("x must be a square matrix", call. = FALSE)
+    stop(errorCondition("x must be a square matrix",
+      class = "nestimate_bad_input", call = NULL))
   }
   .validate_mcml_matrix(mat)
 
@@ -477,20 +525,26 @@ cluster_summary <- function(x,
   between_raw <- matrix(0, n_clusters, n_clusters,
                         dimnames = list(cluster_names, cluster_names))
 
-  for (i in seq_len(n_clusters)) {
+  # Both diagonal (within-cluster) and off-diagonal (between-cluster) cells.
+  # vapply() fills one column per source cluster i, hence the t().
+  # Undirected, a within-cluster block lists every edge twice (A-B and B-A),
+  # so the diagonal cell aggregates its upper triangle with the self-loops:
+  # each edge once, out of n_i (n_i + 1) / 2 possible ones.
+  between_raw[] <- t(vapply(seq_len(n_clusters), function(i) {
     idx_i <- cluster_indices[[i]]
-    n_i <- length(idx_i)
-
-    for (j in seq_len(n_clusters)) {
+    vapply(seq_len(n_clusters), function(j) {
       idx_j <- cluster_indices[[j]]
-      n_j <- length(idx_j)
-
-      # Both diagonal (within-cluster) and off-diagonal (between-cluster)
-      w_ij <- mat[idx_i, idx_j]
-      n_possible <- n_i * n_j
-      between_raw[i, j] <- net_aggregate_weights(as.vector(w_ij), method, n_possible)
-    }
-  }
+      block <- mat[idx_i, idx_j, drop = FALSE]
+      if (i == j && !isTRUE(directed)) {
+        n_i <- length(idx_i)
+        net_aggregate_weights(block[upper.tri(block, diag = TRUE)], method,
+                              n_i * (n_i + 1) / 2)
+      } else {
+        net_aggregate_weights(as.vector(block), method,
+                              length(idx_i) * length(idx_j))
+      }
+    }, numeric(1L))
+  }, numeric(n_clusters)))
 
   # Matrix path is aggregation only -- no post-processing. Caller normalises
   # downstream if they need a Markov chain (e.g. via as_tna()).
@@ -587,29 +641,35 @@ cluster_summary <- function(x,
 
 .validate_mcml_matrix <- function(mat) {
   if (any(is.na(mat) | !is.finite(mat))) {
-    stop("x matrix must contain finite non-missing weights.", call. = FALSE)
+    stop(errorCondition("x matrix must contain finite non-missing weights.",
+      class = "nestimate_bad_input", call = NULL))
   }
   row_names <- rownames(mat)
   col_names <- colnames(mat)
   has_row_names <- !is.null(row_names)
   has_col_names <- !is.null(col_names)
   if (has_row_names && (any(is.na(row_names)) || any(!nzchar(row_names)))) {
-    stop("x matrix row names must not contain missing or empty values.",
-         call. = FALSE)
+    stop(errorCondition(
+      "x matrix row names must not contain missing or empty values.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (has_col_names && (any(is.na(col_names)) || any(!nzchar(col_names)))) {
-    stop("x matrix column names must not contain missing or empty values.",
-         call. = FALSE)
+    stop(errorCondition(
+      "x matrix column names must not contain missing or empty values.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (has_row_names && anyDuplicated(row_names)) {
-    stop("x matrix row names must be unique.", call. = FALSE)
+    stop(errorCondition("x matrix row names must be unique.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (has_col_names && anyDuplicated(col_names)) {
-    stop("x matrix column names must be unique.", call. = FALSE)
+    stop(errorCondition("x matrix column names must be unique.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (has_row_names && has_col_names && !identical(row_names, col_names)) {
-    stop("x matrix row and column names must be identical and in the same order.",
-         call. = FALSE)
+    stop(errorCondition(
+      "x matrix row and column names must be identical and in the same order.",
+      class = "nestimate_bad_input", call = NULL))
   }
   invisible(TRUE)
 }
@@ -648,6 +708,22 @@ cluster_summary <- function(x,
 }
 
 # Resolve `end` (FALSE / TRUE / label) to a label or NULL.
+# The end marker is a state like any other and needs a cluster. Without one
+# the build stops at "Unmapped nodes"; this names the argument that added it.
+# Called once the marker has been appended, so the checks on the sequence
+# arguments themselves are reported first.
+.mcml_check_end_cluster <- function(end_label, clusters) {
+  if (!is.list(clusters) || is.data.frame(clusters)) return(invisible(NULL))
+  if (end_label %in% as.character(unlist(clusters, use.names = FALSE))) {
+    return(invisible(NULL))
+  }
+  stop(errorCondition(
+    paste0("Unmapped nodes: ", end_label, ". `end` adds the state '",
+           end_label, "' after each sequence, so `clusters` must assign ",
+           "it to a cluster."),
+    class = "nestimate_bad_input", call = NULL))
+}
+
 .mcml_end_label <- function(end) {
   if (isFALSE(end)) return(NULL)
   if (isTRUE(end)) return("End")
@@ -667,8 +743,9 @@ cluster_summary <- function(x,
   if (is.null(end_by)) return(seq_len(n_rows))
   missing_cols <- setdiff(end_by, names(meta))
   if (length(missing_cols) > 0L) {
-    stop("`end_by` column(s) not found in the data: ",
-         paste(missing_cols, collapse = ", "), call. = FALSE)
+    stop(errorCondition(paste0("`end_by` column(s) not found in the data: ",
+         paste(missing_cols, collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
   # Position of each session's final event in the ORIGINAL event order.
   # `.order` is prepare()'s record of that; row position in `long_data` is
@@ -706,7 +783,7 @@ cluster_summary <- function(x,
 
 # Validate the four preprocessing arguments up front.
 .mcml_check_seq_args <- function(exclude, trim, end, end_by) {
-  stopifnot(
+  .assert(
     "`exclude` must be a character vector or NULL" =
       is.null(exclude) || is.character(exclude),
     "`trim` must be a single positive number or NULL" =
@@ -719,8 +796,11 @@ cluster_summary <- function(x,
       is.null(end_by) || is.character(end_by)
   )
   if (!is.null(end_by) && isFALSE(end)) {
-    stop("`end_by` groups the terminal marker, so it needs `end` as well ",
-         "(e.g. end = \"Conclude\", end_by = \"SkillID\").", call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "`end_by` groups the terminal marker, so it needs `end` as well ",
+        "(e.g. end = \"Conclude\", end_by = \"SkillID\")."),
+      class = "nestimate_bad_input", call = NULL))
   }
   invisible(TRUE)
 }
@@ -730,163 +810,244 @@ cluster_summary <- function(x,
 # ==============================================================================
 
 
-#' Build MCML from Raw Transition Data
+#' Build an MCML model of cluster and within-cluster transitions
 #'
-#' Builds a Multi-Cluster Multi-Level (MCML) model from raw transition data
-#' (edge lists or sequences) by recoding node labels to cluster labels and
-#' counting actual transitions. Unlike \code{\link{cluster_summary}} which
-#' aggregates a pre-computed weight matrix, this function works from the
-#' original transition data to produce the TRUE Markov chain over cluster states.
+#' @description
+#' `build_mcml()` builds a Multi-Cluster Multi-Level (MCML) model from
+#' transitions: it recodes every state to its cluster and counts the
+#' transitions that occur, which gives the Markov chain over clusters (the
+#' macro network) and one network per cluster of the transitions among its
+#' own states. It reads sequences (one row per sequence), event logs (with
+#' `action`), edge lists (with `from` and `to`), `tna` models and
+#' `netobject`s that carry their data, and it re-partitions an existing
+#' `mcml` (see `combine` and `expand`). A weight matrix has no transitions to
+#' count, so it is passed to [cluster_summary()], which aggregates the
+#' weights instead.
 #'
-#' @param x Input data. Accepts multiple formats:
+#' With the defaults (`type = "tna"`, `method = "sum"`), a macro edge is the
+#' probability that the
+#' next state lies in cluster j given that the current one lies in cluster i;
+#' its diagonal is the probability of staying in a cluster, whether in the
+#' same state or a different one. Both levels depend on the partition, which
+#' is the analyst's: compare a few partitions with `combine` and `expand`
+#' rather than reading one. The weights are point estimates;
+#' \code{\link[=as_tna]{as_tna()}}
+#' turns the levels into networks that carry their sequences, so
+#' [bootstrap_network()] can show how far each edge moves under resampling.
+#'
+#' @param x The data. Accepted forms:
 #'   \describe{
-#'     \item{data.frame with from/to columns}{Edge list. Columns named
-#'       from/source/src/v1/node1/i and to/target/tgt/v2/node2/j are
-#'       auto-detected. Optional weight column (weight/w/value/strength).}
-#'     \item{data.frame without from/to columns}{Sequence data. Each row is a
-#'       sequence, columns are time steps. Consecutive pairs (t, t+1) become
-#'       transitions.}
-#'     \item{tna object}{If \code{x$data} is non-NULL, uses sequence path on
-#'       the raw data. Otherwise falls back to \code{\link{cluster_summary}}.}
-#'     \item{netobject}{If \code{x$data} is non-NULL, detects edge list
-#'       vs sequence data. Otherwise falls back to \code{\link{cluster_summary}}.}
-#'     \item{mcml}{An \code{mcml} object is returned unchanged, unless
-#'       \code{clusters}, \code{combine} or \code{expand} changes its
-#'       partition: it is then re-estimated from the sequences it carries
-#'       (see \code{combine}).}
-#'     \item{square numeric matrix}{Falls back to \code{\link{cluster_summary}}.}
-#'     \item{non-square or character matrix}{Treated as sequence data.}
+#'     \item{data frame with `from` and `to` set}{An edge list: one row per
+#'       transition, with an optional `weight` column.}
+#'     \item{data frame with `action` set}{An event log, turned into
+#'       sequences by [prepare()].}
+#'     \item{data frame of positions}{Sequences, one row per sequence and one
+#'       column per time step: either a numbered run of columns (`T1`, `T2`,
+#'       ...) and nothing else, or the columns named in `cols`. Each pair of
+#'       adjacent columns (t, t + 1) whose two states are both observed is a
+#'       transition; a missing cell breaks the sequence.}
+#'     \item{`tna` model}{Its stored sequences are decoded and counted; a
+#'       model without data is passed to [cluster_summary()].}
+#'     \item{`netobject` or bare `cograph_network`}{A network of a counting
+#'       method (`relative`, `frequency`, `co_occurrence` and their aliases)
+#'       is re-counted from the data it carries. A network of another method
+#'       (such as an association or attention network), a one-hot network, or one
+#'       without data is passed to [cluster_summary()], which aggregates its
+#'       weights.}
+#'     \item{`mcml`}{Returned unchanged, unless `clusters`, `combine` or
+#'       `expand` changes its partition: it is then re-estimated from the
+#'       sequences it carries (see `combine`).}
+#'     \item{square numeric matrix}{Passed to [cluster_summary()].}
+#'     \item{non-square or character matrix}{Read as sequences.}
 #'   }
-#' For the \code{print()} method: an object of class \code{mcml_layer} or \code{mcml}.
-#' @param clusters Cluster/group assignments. Accepts:
+#'   A data frame that declares no role and is not a numbered run of
+#'   positions, or whose columns hold only 0 and 1, raises an error of class
+#'   `nestimate_bad_input`. For the `print()` methods: an `mcml` object or
+#'   one of its layers (an `mcml_layer`).
+#' @param clusters The cluster of each state. Accepted forms:
 #'   \describe{
-#'     \item{named list}{Direct mapping. List names = cluster names, values =
-#'       character vectors of node labels.
-#'       Example: \code{list(A = c("N1","N2"), B = c("N3","N4"))}}
-#'     \item{data.frame}{A data frame where the first column contains node names
-#'       and the second column contains group/cluster names.
-#'       Example: \code{data.frame(node = c("N1","N2","N3"), group = c("A","A","B"))}}
-#'     \item{membership vector}{Character or numeric vector. Node names are
-#'       extracted from the data.
-#'       Example: \code{c("A","A","B","B")}}
-#'     \item{column name string}{For edge list data.frames, the name of a
-#'       column containing cluster labels. The mapping is built from unique
-#'       (node, group) pairs in both from and to columns. \strong{Limitation:}
-#'       this mode assigns the row's group label to \emph{both} endpoints, so
-#'       it only makes sense for edge lists where source and target nodes
-#'       always share the same group (within-group edges only). For general
-#'       edge lists where a single node may be source in some rows and target
-#'       in others, or where source and target belong to different groups,
-#'       pass an explicit named list (\code{list(G1 = c("N1","N2"), ...)})
-#'       or a two-column data frame \code{data.frame(node, group)} instead.}
-#'     \item{NULL}{Auto-detect from a \code{netobject}'s node table (a
-#'       \code{clusters}/\code{cluster}/\code{groups}/\code{group} column) or
-#'       from its \code{node_groups}. Only \code{netobject} input can
-#'       auto-detect; data frames and matrices require an explicit
-#'       assignment.}
+#'     \item{named list}{Cluster names mapped to their states, such as
+#'       `list(A = c("N1", "N2"), B = c("N3", "N4"))`.}
+#'     \item{data frame}{State names in the first column, cluster names in
+#'       the second, such as
+#'       `data.frame(node = c("N1", "N2", "N3"), group = c("A", "A", "B"))`.}
+#'     \item{membership vector}{One cluster per state, such as
+#'       `c("A", "A", "B", "B")`, matched to the states of the data in
+#'       alphabetical order (a named vector is matched by name).}
+#'     \item{column name}{For an edge list only: a column holding each row's
+#'       cluster, given to both its endpoints. It suits edge lists whose
+#'       edges never cross clusters; a node that gets two clusters raises an
+#'       error, so pass a list or a data frame for any other edge list.}
+#'     \item{`NULL`}{(default) Read from a `netobject`'s node table (a
+#'       column `clusters`, `cluster`, `groups` or `group`) or from its
+#'       `node_groups` (aligned to the node table by label). The values are
+#'       then taken in the order of the node table, which must list the
+#'       states in the order [build_network()] gives them (alphabetical for
+#'       sequence data). Other input needs an explicit assignment and raises
+#'       an error without one.}
 #'   }
-#'
-#' @param method Aggregation method for combining edge weights: "sum", "mean",
-#'   "median", "max", "min", "density", "geomean". Default "sum". For raw
-#'   sequence/event-log inputs the function is counting observed transitions,
-#'   so \code{"sum"} is the only interpretation that preserves the count
-#'   semantics -- the other methods are useful when aggregating
-#'   weighted edge lists or pre-existing weight matrices, where each row
-#'   already represents a measurement rather than a single observation.
-#' @param type Post-processing of the aggregated count matrix. One of:
+#'   Every state must belong to exactly one cluster, the `end` state
+#'   included. On the sequence and edge-list routes the clusters of the
+#'   result come in alphabetical order.
+#' @param method How the transitions between (or within) two clusters are
+#'   combined into one weight, with [net_aggregate_weights()]: `"sum"`
+#'   (default), `"mean"`, `"median"`, `"max"`, `"min"`, `"density"` or
+#'   `"geomean"`. On sequences and event logs every transition weighs 1, so
+#'   only `"sum"` keeps the counts: `"mean"`, `"median"`, `"max"`, `"min"`
+#'   and `"geomean"` give 1 for every pair of clusters with a transition, and
+#'   `"density"` divides each count by `n_i * n_j`. The other methods suit
+#'   weighted edge lists and weight matrices, where each row is already a
+#'   measurement rather than one observation. On sequences and event logs the
+#'   within-cluster networks keep the counts under `"sum"` and `"density"`
+#'   (which is not divided by `n_i * n_j` there) and get 1 for each observed
+#'   pair of states under the other methods; on an edge list they hold the
+#'   aggregated weights.
+#' @param type How the aggregated counts are turned into weights:
 #'   \describe{
-#'     \item{"tna"}{(default) Row-normalize so each row sums to 1
-#'       (first-order Markov transition probabilities).}
-#'     \item{"raw"}{Return the un-normalized count matrix.}
-#'     \item{"frequency"}{Explicit alias of \code{"raw"} -- identical raw
-#'       count construction (kept as a synonym for callers using
-#'       frequency-network terminology).}
-#'     \item{"cooccurrence"}{Symmetrize the matrix (undirected
-#'       co-occurrence).}
+#'     \item{`"tna"`}{(default) Each row is normalised to sum to 1, giving
+#'       first-order Markov transition probabilities.}
+#'     \item{`"raw"`}{The counts as they are.}
+#'     \item{`"frequency"`}{The same counts as `"raw"`, under the name
+#'       frequency networks use.}
+#'     \item{`"cooccurrence"`}{The mean of the count matrix and its
+#'       transpose (undirected co-occurrence); the result is recorded as
+#'       undirected.}
 #'   }
-#'   \code{"semi_markov"} is \emph{not} accepted: the package does not
-#'   implement a semi-Markov / holding-time construction, so passing it
-#'   errors rather than silently aliasing \code{"tna"}.
-#' @param directed Logical. If \code{TRUE} (default), treat transitions as
-#'   directed. If \code{FALSE}, symmetrize sequence- and edge-derived weights
-#'   before returning raw/frequency weights or before row-normalizing
-#'   transition probabilities.
-#' @param compute_within Logical. Compute within-cluster matrices? Default TRUE.
-#' @param actor,action,time,order,session,time_threshold Long-format event-log
-#'   shortcut. When \code{action} is supplied on a data.frame input, the data
-#'   is passed through \code{prepare()} to derive a wide sequence, which is
-#'   then routed to the existing sequence path. Behaves identically to
-#'   \code{prepare(...) |> build_network() |> build_mcml()}.
-#' @param exclude Optional character vector of state labels to drop before
-#'   the network is built (e.g. a technical-void marker). On long-format
-#'   input the matching events are removed before sequences are formed, so a
-#'   dropped state never occupies a sequence position; on wide sequence input
-#'   the matching cells are set to \code{NA}.
-#' @param trim Optional truncation of each sequence. \code{NULL} (default)
-#'   keeps every time point. A fraction in \code{(0, 1)} keeps the columns
-#'   covering that quantile of sequence lengths (\code{trim = 0.95} keeps the
-#'   shortest 95%); a value \code{>= 1} is an absolute cut
-#'   (\code{trim = 10} keeps the first 10 time points). Same semantics as
-#'   \code{\link{sequence_plot}}'s \code{trim}.
-#' @param end Terminal state appended after each sequence's last observed
-#'   state. \code{FALSE} (default) adds none, \code{TRUE} adds one labelled
-#'   \code{"End"}, and a string supplies the label. Applied \emph{after}
-#'   \code{trim}, so trimming can never remove the marker.
-#' @param end_by Optional column name(s) grouping the terminal marker at a
-#'   coarser unit than the sequence. \code{NULL} (default) marks every
-#'   sequence. When supplied, only the \emph{last} sequence of each group is
-#'   marked -- e.g. \code{session = "AttemptID", end = "Conclude",
-#'   end_by = "SkillID"} closes each skill once, not each attempt. Requires
-#'   long-format input, since the grouping column lives there.
-#' @param labels Optional name -> label remap applied to within-cluster nodes
-#'   (the macro layer is left untouched because its labels are cluster
-#'   names). Accepts a 2-column data.frame \code{(name, label)}, a named
-#'   character vector \code{c(name = "label")}, or a named list. Unmapped
-#'   names pass through unchanged.
-#' @param combine,expand Change the partition. On new input they apply to
-#'   \code{clusters} (in any of its accepted forms, including
-#'   auto-detection) before estimation, so
-#'   \code{build_mcml(data, clusters = cl, combine = c("A", "B"))} equals a
-#'   build with \code{A} and \code{B} merged in \code{cl} (the merged
-#'   cluster lists its states in cluster-name order); this works for every
-#'   input type, matrices included. On an existing \code{mcml} they
-#'   re-partition it (see below).
-#'   \code{combine} merges clusters into one: a character vector merges one
-#'   group, a list merges several and its names label them (default label
-#'   \code{"A + B"}). \code{expand} then splits the named clusters (or
-#'   \code{"all"}/\code{TRUE}) into one cluster per member state, named by
-#'   the state. For an existing \code{mcml} the model is re-estimated --
-#'   macro network, within-cluster
-#'   networks and stored sequences -- from the sequences the \code{mcml}
-#'   carries, with its original \code{type}, \code{method} and
-#'   \code{directed} unless passed explicitly. Any session split,
-#'   \code{exclude}, \code{trim} or \code{end} applied when it was built is
-#'   already in those sequences, so passing any of these (or \code{actor},
-#'   \code{action}, \code{time}, \code{session}, \code{labels}) together
-#'   with a re-partition is an error. Passing a new \code{clusters} list
-#'   instead re-estimates under that partition; with the partition unchanged
-#'   the result equals the input. Errors with class
-#'   \code{nestimate_mcml_no_sequences} when the \code{mcml} was built from a
-#'   matrix, from an edge list (only within-cluster edges are kept), or with
-#'   \code{compute_within = FALSE}.
-#'   \code{\link{sequence_plot}} accepts the same two arguments as display
-#'   options: its \code{combine} draws exactly what it draws for
-#'   \code{build_mcml(x, combine = )}, while its \code{expand} opens clusters
-#'   in the Summary panel only and keeps one panel per cluster.
+#'   `"semi_markov"` raises an error: the package has no semi-Markov
+#'   (holding-time) construction. For input passed to [cluster_summary()]
+#'   (a weight matrix, a `tna` model or `netobject` without data, or a
+#'   `netobject` of a method that is not a count, such as `"attention"` or
+#'   `"glasso"`) `type` has no effect; setting it gives a warning for a
+#'   matrix, or for a `tna` model or `netobject` without data.
+#' @param directed Whether transitions are directed. Default `TRUE`. `FALSE`
+#'   replaces the counts by the mean of the count matrix and its transpose
+#'   before `type` is applied.
+#' @param compute_within Whether to build the within-cluster networks.
+#'   Default `TRUE`. An `mcml` built with `FALSE` keeps no per-cluster
+#'   sequences, so it cannot be re-partitioned (see `combine`).
+#' @param actor,action,time,order,session,time_threshold For an event log:
+#'   the columns and the session gap (in seconds, default `900`) passed to
+#'   [prepare()], which forms the sequences that are then counted, as
+#'   `prepare(...) |> build_network() |> build_mcml()` would. Setting
+#'   `action` declares the data an event log.
+#' @param exclude States to drop before anything is counted, such as a
+#'   technical marker. In an event log the matching events are removed
+#'   before sequences are formed, so a dropped state never takes a position;
+#'   in wide sequences the matching cells become missing. Default `NULL`.
+#'   Only for wide sequences and event logs: an edge list, a `netobject` or
+#'   a `tna` model raises an error. The same holds for `trim` and `end`. On
+#'   an existing `mcml` they raise an error together with a re-partition
+#'   (`clusters`, `combine` or `expand`); without one the `mcml` is returned
+#'   unchanged and they have no effect (see `combine`).
+#' @param trim How much of each sequence to keep. `NULL` (default) keeps
+#'   every time step. A fraction in (0, 1) keeps the columns up to that
+#'   quantile of the sequence lengths (the last observed position of each
+#'   row), so `trim = 0.95` cuts only the longest 5% of sequences; a value of
+#'   1 or more keeps that many leading columns (`trim = 10` keeps the first
+#'   10). It changes the data, so it only ever cuts the end of a sequence;
+#'   the fraction in [sequence_plot()]'s `trim` works differently because it
+#'   changes only the drawing.
+#' @param end A terminal state put in the cell after each sequence's last
+#'   observed state. `FALSE` (default) adds none, `TRUE` adds one labelled
+#'   `"End"`, and a single string adds one with that label; assign it to a
+#'   cluster in `clusters`. It is added after `trim`, so trimming never
+#'   removes it.
+#' @param end_by Columns grouping the terminal marker at a coarser unit than
+#'   the sequence: only the sequence holding each group's last event is
+#'   marked. For example,
+#'   `session = "AttemptID", end = "Conclude", end_by = "SkillID"`
+#'   closes each skill once, not each attempt. It needs
+#'   `end` and an event log, and raises an error otherwise. Default `NULL`
+#'   (every sequence is marked).
+#' @param from,to,weight The columns of an edge list: its source, its target
+#'   and an optional non-negative weight (each transition counts 1 without
+#'   it). Names give no role: a frame is read as an edge list only when
+#'   `from` and `to` are set, and setting them with `action` or `cols` raises
+#'   an error of class `nestimate_bad_input`.
+#' @param cols For a wide data frame: the columns holding the positions,
+#'   needed when the frame is anything but a numbered run (`T1`, `T2`, ...).
+#'   Default `NULL`.
+#' @param labels New display labels for the states of the within-cluster
+#'   networks, applied after estimation: a two-column data frame
+#'   (`name`, `label`), a named character vector `c(name = "label")` or a
+#'   named list. States not listed keep their names. The new labels also
+#'   replace the state names in the cluster membership and the edge table;
+#'   the macro network keeps its cluster names.
+#' @param combine,expand Change the partition. `combine` merges clusters into
+#'   one: a character vector merges one group, and a list merges several,
+#'   labelled by its names (default label `"A + B"`); the merged cluster
+#'   lists its states in cluster-name order. `expand` then splits the named
+#'   clusters (or every cluster, with `"all"` or `TRUE`) into one cluster per
+#'   state, named by the state. On new input they apply to `clusters` (in any
+#'   of its forms, auto-detection included) before estimation, so
+#'   `build_mcml(data, clusters = cl, combine = c("A", "B"))` equals a build
+#'   with `A` and `B` merged in `cl`; this works for every input, matrices
+#'   included. On an existing `mcml` they re-estimate the model (macro
+#'   network, within-cluster networks and stored sequences) from the
+#'   sequences it carries, with its original `type`, `method` and `directed`
+#'   unless these are passed; a new `clusters` does the same under that
+#'   partition, and an unchanged partition returns an equal object. With
+#'   none of `clusters`, `combine` and `expand` the `mcml` is returned as
+#'   it is, and a shaping argument passed with it is ignored with a warning
+#'   of class `nestimate_ignored_argument`. Any
+#'   session split, `exclude`, `trim` or `end` applied at build time is
+#'   already in those sequences, so passing one of them (or `actor`,
+#'   `action`, `time`, `order`, `session`, `time_threshold`, `end_by`,
+#'   `labels`, `from`, `to`, `weight`, `cols`) with a re-partition raises an
+#'   error, as does passing `clusters` together with `combine` or `expand`.
+#'   Raises `nestimate_mcml_no_sequences` on an `mcml` that keeps no sequences, such as one built from a matrix or an edge list. [sequence_plot()] takes the
+#'   same two arguments as display options: its `combine` draws what it
+#'   draws for `build_mcml(x, combine = )`, while its `expand` opens
+#'   clusters in the Summary panel only and keeps one panel per cluster.
+#' @param ... For the `print()` and `summary()` methods: not used; any extra
+#'   argument raises an error.
+#' @param object For `summary()`: an `mcml` object.
 #'
-#' @return An \code{mcml} object with the same layout as the return value of
-#'   \code{\link{cluster_summary}} (\code{macro}, \code{clusters},
-#'   \code{cluster_members}, \code{edges}, \code{meta}). On the sequence and
-#'   edge-list paths \code{meta$source} is \code{"transitions"},
-#'   \code{meta$type} records the \code{type} post-processing, and
-#'   \code{edges} is a tidy data frame with one row per observed node-level
-#'   transition and columns \code{from}, \code{to}, \code{weight},
-#'   \code{cluster_from}, \code{cluster_to}, \code{type}
-#'   (\code{"within"}/\code{"between"}). Matrix input falls through to
-#'   \code{\link{cluster_summary}}, so \code{meta$source} is \code{"matrix"}
-#'   and \code{edges} is \code{NULL}. Works with \code{print()},
-#'   \code{summary()}, \code{\link{as_tna}}, \code{\link{as_htna}} and
-#'   \code{\link{macro_network}}.
+#' @return An `mcml` object with the layout described under
+#'   [cluster_summary()]. Print it for the type, the method, the node and
+#'   cluster counts, the clusters,
+#'   the number of transitions between and within clusters and the macro
+#'   weights; printing one layer (an `mcml_layer`) shows its node and edge
+#'   counts, weight range, weight matrix, initial probabilities and the size
+#'   of the data it carries. [summary()] returns a data frame with one row
+#'   per cluster, with
+#'   columns `cluster`, `size`, `within_total` (the total absolute weight of
+#'   the within-cluster network, each observation once as on the macro
+#'   diagonal: an undirected edge of a weight matrix once, an undirected
+#'   transition count as its two halves; `NA` when it was not built),
+#'   `between_out`
+#'   and `between_in` (the absolute macro weight leaving and entering the
+#'   cluster, diagonal excluded); for an undirected macro network, `between_out` is
+#'   the total incident weight and `between_in` is `NA`.
+#'   \code{\link[=as_tna]{as_tna()}} turns
+#'   the levels into a `netobject_group`, [as_htna()] rebuilds the
+#'   node-level network with its clusters, [macro_network()] opens chosen
+#'   clusters into their states, and [sequence_plot()] draws the sequences
+#'   by cluster. The `print()` methods return their input invisibly.
+#'
+#'   On the sequence and edge-list routes, the object differs from the
+#'   matrix route's in these fields:
+#'   \describe{
+#'     \item{edges}{A data frame with one row per observed node-level
+#'       transition and columns `from`, `to`, `weight`, `cluster_from`,
+#'       `cluster_to` and `type` (`"within"` or `"between"`).}
+#'     \item{macro}{Its `inits` are the shares of the clusters among the
+#'       first-column states (missing cells left out), or the normalised
+#'       column sums for an edge list; its `data` holds the sequences recoded to
+#'       cluster labels, or one `from`/`to` row per transition for an edge
+#'       list.}
+#'     \item{clusters}{Each layer counts only the transitions between states
+#'       of its own cluster. Its `inits` are the shares of its states among
+#'       the first-column states that belong to it (normalised column sums
+#'       for an edge list), and its `data` the sequences with the states of other
+#'       clusters set missing (for an edge list, its within-cluster
+#'       transitions).}
+#'     \item{meta}{`source` is `"transitions"`, `type` records the `type`
+#'       used, and `directed` whether the stored weights are directed
+#'       (`FALSE` for `type = "cooccurrence"`).}
+#'   }
+#'   Input passed to [cluster_summary()] gives its result: `source`
+#'   `"matrix"` in `meta`, and no edge table.
 #'
 #' @order 1
 #' @export
@@ -896,14 +1057,14 @@ cluster_summary <- function(x,
 #'   cluster expanded
 #'
 #' @examples
-#' # Edge list with clusters
+#' # Edge list with clusters: its columns are declared
 #' edges <- data.frame(
-#'   from = c("A", "A", "B", "C", "C", "D"),
-#'   to   = c("B", "C", "A", "D", "D", "A"),
-#'   weight = c(1, 2, 1, 3, 1, 2)
+#'   source = c("A", "A", "B", "C", "C", "D"),
+#'   target = c("B", "C", "A", "D", "D", "A"),
+#'   count  = c(1, 2, 1, 3, 1, 2)
 #' )
 #' clusters <- list(G1 = c("A", "B"), G2 = c("C", "D"))
-#' build_mcml(edges, clusters)
+#' build_mcml(edges, clusters, from = "source", to = "target", weight = "count")
 #'
 #' # Sequence data with clusters
 #' seqs <- data.frame(
@@ -945,21 +1106,55 @@ build_mcml <- function(x,
                        end_by = NULL,
                        labels = NULL,
                        combine = NULL,
-                       expand = NULL) {
+                       expand = NULL,
+                       from = NULL,
+                       to = NULL,
+                       weight = NULL,
+                       cols = NULL) {
+  # the result keeps the colours of the network it came from
+  call <- match.call(expand.dots = TRUE)
+  call[[1L]] <- .build_mcml_impl
+  .carry_state_colors(eval(call, parent.frame()), x)
+}
+
+.build_mcml_impl <- function(x,
+                       clusters = NULL,
+                       method = c("sum", "mean", "median", "max",
+                                  "min", "density", "geomean"),
+                       type = c("tna", "frequency", "cooccurrence",
+                                "raw"),
+                       directed = TRUE,
+                       compute_within = TRUE,
+                       actor = NULL,
+                       action = NULL,
+                       time = NULL,
+                       order = NULL,
+                       session = NULL,
+                       time_threshold = 900,
+                       exclude = NULL,
+                       trim = NULL,
+                       end = FALSE,
+                       end_by = NULL,
+                       labels = NULL,
+                       combine = NULL,
+                       expand = NULL,
+                       from = NULL,
+                       to = NULL,
+                       weight = NULL,
+                       cols = NULL) {
   if (!is.logical(directed) || length(directed) != 1L || is.na(directed)) {
-    stop("'directed' must be TRUE or FALSE.", call. = FALSE)
+    stop(errorCondition("'directed' must be TRUE or FALSE.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.logical(compute_within) || length(compute_within) != 1L ||
       is.na(compute_within)) {
-    stop("'compute_within' must be TRUE or FALSE.", call. = FALSE)
+    stop(errorCondition("'compute_within' must be TRUE or FALSE.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # An existing mcml: unchanged unless the partition is changed, in which
   # case it is re-estimated from the sequences it carries.
   if (inherits(x, "mcml")) {
-    if (is.null(clusters) && is.null(combine) && is.null(expand)) {
-      return(x)
-    }
     # Everything that shaped the sequences was applied when x was built and
     # is baked into the sequences it carries; accepting these again would
     # silently do nothing.
@@ -969,17 +1164,39 @@ build_mcml <- function(x,
                  time_threshold = !missing(time_threshold),
                  exclude = !missing(exclude), trim = !missing(trim),
                  end = !missing(end), end_by = !missing(end_by),
-                 labels = !missing(labels))
+                 labels = !missing(labels), from = !missing(from),
+                 to = !missing(to), weight = !missing(weight),
+                 cols = !missing(cols))
+    if (is.null(clusters) && is.null(combine) && is.null(expand)) {
+      # Nothing to re-partition: the mcml is returned as it is, and any
+      # shaping argument has no effect. Say so instead of dropping it quietly.
+      if (any(shaping)) {
+        warning(warningCondition(
+          paste0(
+            "`",
+            paste(names(shaping)[shaping], collapse = "`, `"),
+            "` ignored: `x` is already an mcml and is returned unchanged. ",
+            "Build from the original data to apply ",
+            if (sum(shaping) == 1L) "it." else "them."),
+          class = "nestimate_ignored_argument", call = NULL))
+      }
+      return(x)
+    }
     if (any(shaping)) {
-      stop("`", paste(names(shaping)[shaping], collapse = "`, `"),
-           "` cannot be applied when re-partitioning an mcml: the sequences ",
-           "it carries already reflect how it was built. Build from the ",
-           "original data to change them.", call. = FALSE)
+      stop(errorCondition(
+        paste0(
+          "`",
+          paste(names(shaping)[shaping], collapse = "`, `"),
+          "` cannot be applied when re-partitioning an mcml: the sequences ",
+          "it carries already reflect how it was built. Build from the ",
+          "original data to change them."),
+        class = "nestimate_bad_input", call = NULL))
     }
     return(.mcml_rebuild(
       x, clusters = clusters, combine = combine, expand = expand,
-      method = if (missing(method)) x$meta$method else match.arg(method),
-      type = if (missing(type)) x$meta$type else match.arg(type),
+      method = if (missing(method)) x$meta$method else
+        .ho_match_arg(method, "method"),
+      type = if (missing(type)) x$meta$type else .ho_match_arg(type, "type"),
       directed = if (missing(directed)) x$meta$directed %||% directed else directed,
       compute_within = compute_within))
   }
@@ -993,7 +1210,8 @@ build_mcml <- function(x,
                  compute_within = compute_within, actor = actor,
                  action = action, time = time, order = order,
                  session = session, time_threshold = time_threshold,
-                 exclude = exclude, trim = trim, end = end, end_by = end_by)
+                 exclude = exclude, trim = trim, end = end, end_by = end_by,
+                 from = from, to = to, weight = weight, cols = cols)
     # The first build only reads the partition: without `labels` (its
     # cluster_members must hold the raw state names the second build maps)
     # and without method/type (which do not change the partition, and whose
@@ -1016,17 +1234,25 @@ build_mcml <- function(x,
   # semi-Markov model).
   if (is.character(type) && length(type) == 1L &&
       !is.na(type) && type == "semi_markov") {
-    stop("type = \"semi_markov\" is not implemented: Nestimate has no ",
-         "semi-Markov / holding-time construction. Use type = \"tna\" for a ",
-         "first-order Markov transition matrix, or \"raw\"/\"cooccurrence\".",
-         call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "type = \"semi_markov\" is not implemented: Nestimate has no ",
+        "semi-Markov / holding-time construction. Use type = \"tna\" for a ",
+        "first-order Markov transition matrix, or \"raw\"/\"cooccurrence\"."),
+      class = "nestimate_bad_input", call = NULL))
   }
 
-  type <- match.arg(type)
-  method <- match.arg(method)
+  type <- .ho_match_arg(type, "type")
+  method <- .ho_match_arg(method, "method")
 
   .mcml_check_seq_args(exclude, trim, end, end_by)
   end_label <- .mcml_end_label(end)
+  is_edge_list <- .mcml_check_roles(x, action, actor, time, order, session, from,
+                                    to, weight, cols)
+  if (is.data.frame(x) && !is.null(cols)) {
+    # a re-partitioned windowed mcml keeps counting its window (.mcml_rebuild())
+    x <- .mark_positions(.mcml_keep_window(x[cols], x))
+  }
 
   # Long-format event-log shortcut: if `action` is supplied on a data.frame,
   # delegate to prepare() and feed the resulting wide sequence into the
@@ -1048,29 +1274,48 @@ build_mcml <- function(x,
         seq_df, end_label,
         .mcml_end_rows(prepared$meta_data, prepared$long_data, end_by,
                        nrow(seq_df)))
+      .mcml_check_end_cluster(end_label, clusters)
     }
     x <- seq_df
   } else if (!is.null(exclude) || !is.null(trim) || !is.null(end_label)) {
     # Wide sequence input supports exclude/trim/end; end_by needs the
     # long-format columns prepare() carries, so it has nothing to group by.
     if (!is.null(end_by)) {
-      stop("`end_by` needs long-format input (supply `action`), because the ",
-           "grouping column it names exists only there.", call. = FALSE)
+      stop(errorCondition(
+        paste0(
+          "`end_by` needs long-format input (supply `action`), because the ",
+          "grouping column it names exists only there."),
+        class = "nestimate_bad_input", call = NULL))
     }
     if (!is.data.frame(x) && !is.matrix(x)) {
-      stop("`exclude`, `trim` and `end` need sequence data (a wide ",
-           "data.frame/matrix, or long-format input via `action`); got '",
-           class(x)[1L], "'.", call. = FALSE)
+      stop(errorCondition(
+        paste0(
+          "`exclude`, `trim` and `end` need sequence data (a wide ",
+          "data.frame/matrix, or long-format input via `action`); got '",
+          class(x)[1L],
+          "'."),
+        class = "nestimate_bad_input", call = NULL))
     }
-    if (identical(.detect_mcml_input(x), "edgelist")) {
-      stop("`exclude`, `trim` and `end` apply to sequence data, not to an ",
-           "edge list.", call. = FALSE)
+    if (is_edge_list) {
+      stop(errorCondition(
+        paste0(
+          "`exclude`, `trim` and `end` apply to sequence data, not to an ",
+          "edge list."),
+        class = "nestimate_bad_input", call = NULL))
+    }
+    if (is.matrix(x) && is.numeric(x) && nrow(x) == ncol(x)) {
+      stop(errorCondition(
+        paste0(
+          "`exclude`, `trim` and `end` apply to sequence data, not to a ",
+          "weight matrix: there are no sequences to drop states from."),
+        class = "nestimate_bad_input", call = NULL))
     }
     seq_df <- as.data.frame(x, stringsAsFactors = FALSE)
     if (!is.null(exclude)) seq_df <- .mcml_blank_states(seq_df, exclude)
     if (!is.null(trim))    seq_df <- .mcml_trim_sequences(seq_df, trim)
     if (!is.null(end_label)) {
       seq_df <- .mcml_append_end(seq_df, end_label, seq_len(nrow(seq_df)))
+      .mcml_check_end_cluster(end_label, clusters)
     }
     x <- seq_df
   }
@@ -1078,25 +1323,43 @@ build_mcml <- function(x,
   # Coerce cograph_network so downstream branches see a netobject
   if (inherits(x, "cograph_network")) x <- .as_netobject(x)
 
-  input_type <- .detect_mcml_input(x)
+  input_type <- if (is_edge_list) "edgelist" else .detect_mcml_input(x)
 
   is_matrix_path <- input_type %in% c("matrix", "tna_matrix",
                                        "netobject_matrix")
   if (type_explicit && is_matrix_path) {
-    warning(
-      "`type` is ignored for matrix input: the matrix path of build_mcml() ",
-      "is aggregation-only. Pass `method` to choose the aggregation and ",
-      "normalise downstream if a Markov chain is needed (e.g. via as_tna()).",
-      call. = FALSE
-    )
+    warning(warningCondition(
+      paste0(
+        "`type` is ignored for matrix input: the matrix path of build_mcml() ",
+        "is aggregation-only. Pass `method` to choose the aggregation; the ",
+        "weights are returned as aggregated and are not row-normalised ",
+        "(as_tna() does not normalise them either)."),
+      class = "nestimate_ignored_argument", call = NULL))
+  }
+  # A network whose weights are not counts (attention, cor, glasso, ...) or a
+  # one-hot network is aggregated from its weight matrix too, so `type` has
+  # no effect there either.
+  if (type_explicit && identical(input_type, "netobject_data") &&
+      !.mcml_recounts(x)) {
+    warning(warningCondition(
+      paste0(
+        "`type` is ignored for a network of method '",
+        x$method %||% "relative",
+        "': its weights are aggregated as they are (the matrix path of ",
+        "build_mcml()), not re-counted from the data. Pass `method` to ",
+        "choose the aggregation."),
+      class = "nestimate_ignored_argument", call = NULL))
   }
 
   result <- switch(input_type,
-    "edgelist" = .build_mcml_edgelist(x, clusters, method, type,
-                                       directed, compute_within),
+"edgelist" = .build_mcml_edgelist(x, clusters, method, type,
+                                       directed, compute_within,
+                                       from = from, to = to, weight = weight),
     "sequence" = .build_mcml_sequence(x, clusters, method, type,
                                        directed, compute_within),
-    "tna_data" = .build_mcml_sequence(x$data, clusters, method, type,
+    # tna stores sequences integer-coded; decode to state labels first.
+    "tna_data" = .build_mcml_sequence(.mmm_decode_int_data(x$data, x$labels),
+                                       clusters, method, type,
                                        directed, compute_within),
     "tna_matrix" = cluster_summary(x, clusters, method = method,
                                     directed = directed,
@@ -1112,11 +1375,7 @@ build_mcml <- function(x,
       # Markov chain. Model-derived methods (attention, ising, glasso,
       # mgm, pcor, cor, mlvar_*) carry weights that re-counting would
       # silently discard, so we route through the matrix path on $weights.
-      net_method <- x$method %||% "relative"
-      count_methods <- c("relative", "frequency", "co_occurrence",
-                         "tna", "ftna", "cna", "wcna", "wtna",
-                         "wtna_cooccurrence", "wtna_transition")
-      if (net_method %in% count_methods) {
+      if (.mcml_recounts(x)) {
         data <- x$data
         sub_type <- .detect_mcml_input(data)
         if (sub_type == "edgelist") {
@@ -1142,8 +1401,9 @@ build_mcml <- function(x,
     "matrix" = cluster_summary(x, clusters, method = method,
                                 directed = directed,
                                 compute_within = compute_within),
-    stop("Cannot build MCML from input of class '", class(x)[1], "'",
-         call. = FALSE)
+    stop(errorCondition(
+      paste0("Cannot build MCML from input of class '", class(x)[1], "'"),
+      class = "nestimate_bad_input", call = NULL))
   )
 
   if (!is.null(labels)) {
@@ -1156,10 +1416,32 @@ build_mcml <- function(x,
   # to sequence input: matrix inputs carry no node-level data, and the
   # edgelist -> build_network(method = "relative") round-trip is unreliable,
   # so those fall back to the explicit "pass data" path in as_htna.mcml().
+  # It carries the labels too, as the clusters do, so macro_network() and
+  # as_htna() find the cluster members in it.
   if (identical(input_type, "sequence")) {
-    attr(result, "htna_source") <- x
+    attr(result, "htna_source") <- .mcml_relabel_states(x, labels)
   }
   result
+}
+
+#' Relabel the states in the cells of a wide sequence frame
+#'
+#' Cells not in the `labels` map keep their value; the frame's attributes
+#' (the position marker) are kept.
+#' @param x A wide sequence data.frame.
+#' @param labels A label map accepted by .coerce_label_map(), or NULL.
+#' @return `x` with its cells relabelled.
+#' @noRd
+.mcml_relabel_states <- function(x, labels) {
+  map <- .coerce_label_map(labels)
+  if (is.null(map)) return(x)
+  x[] <- lapply(x, function(col) {
+    v <- as.character(col)
+    out <- unname(map[v])
+    out[is.na(out)] <- v[is.na(out)]
+    out
+  })
+  x
 }
 
 # Re-partition a named cluster list: `combine` merges clusters (a merged
@@ -1184,8 +1466,11 @@ build_mcml <- function(x,
     states <- unlist(clusters[opened], use.names = FALSE)
     clash  <- intersect(states, kept)
     if (length(clash) > 0L) {
-      stop("Expanding would give a state the name of an existing cluster: ",
-           paste(clash, collapse = ", "), call. = FALSE)
+      stop(errorCondition(
+        paste0(
+          "Expanding would give a state the name of an existing cluster: ",
+          paste(clash, collapse = ", ")),
+        class = "nestimate_bad_input", call = NULL))
     }
     clusters <- do.call(c, lapply(names(clusters), function(k) {
       if (k %in% opened) stats::setNames(as.list(clusters[[k]]), clusters[[k]]) else clusters[k]
@@ -1221,8 +1506,9 @@ build_mcml <- function(x,
       class = "nestimate_mcml_no_sequences", call = NULL))
   }
   if (!is.null(clusters) && (!is.null(combine) || !is.null(expand))) {
-    stop("Pass either `clusters` or `combine`/`expand`, not both.",
-         call. = FALSE)
+    stop(errorCondition(
+      "Pass either `clusters` or `combine`/`expand`, not both.",
+      class = "nestimate_bad_input", call = NULL))
   }
   seqs <- Reduce(function(a, b) { a[is.na(a)] <- b[is.na(a)]; a },
                  lapply(datas, as.data.frame, stringsAsFactors = FALSE))
@@ -1231,7 +1517,8 @@ build_mcml <- function(x,
     clusters <- .mcml_partition(x$cluster_members, combine, expand)
   }
   out <- build_mcml(seqs, clusters = clusters, method = method, type = type,
-                    directed = directed, compute_within = compute_within)
+                    directed = directed, compute_within = compute_within,
+                    cols = names(seqs))
   # The node-level source (used by as_htna) does not depend on the partition;
   # keep the original's, not the coalesced (possibly relabelled) sequences.
   attr(out, "htna_source") <- attr(x, "htna_source")
@@ -1251,19 +1538,9 @@ build_mcml <- function(x,
     return("netobject_matrix")
   }
 
+  # Names give no role: an edge list is declared, and stored ones are tagged.
   if (is.data.frame(x)) {
-    col_names <- tolower(names(x))
-    from_cols <- c("from", "source", "src", "v1", "node1", "i")
-    to_cols <- c("to", "target", "tgt", "v2", "node2", "j")
-    weight_cols <- c("weight", "w", "value", "strength")
-    has_from <- any(from_cols %in% col_names)
-    has_to <- any(to_cols %in% col_names)
-    has_weight <- any(weight_cols %in% col_names)
-    if ((has_from || has_to || has_weight) && ncol(x) >= 2L) return("edgelist")
-    if (ncol(x) == 2L && !.mcml_has_time_step_names(names(x))) {
-      return("edgelist")
-    }
-    return("sequence")
+    return(if (identical(attr(x, "source"), "edgelist")) "edgelist" else "sequence")
   }
 
   if (is.matrix(x)) {
@@ -1274,15 +1551,83 @@ build_mcml <- function(x,
   "unknown"
 }
 
-.mcml_has_time_step_names <- function(nms) {
-  if (is.null(nms) || any(is.na(nms)) || any(!nzchar(nms))) {
+#' Validate the declared roles of build_mcml() and refuse an undeclared frame
+#'
+#' Names give no role. An edge list is declared with `from` and `to`, wide data
+#' with `cols` or as nothing but a numbered run of positions, an event log with
+#' `action`. Reading any other frame as positions would turn its ids, weights and
+#' covariates into states, and reading positions as endpoints would drop columns.
+#' @return `TRUE` when `x` is a declared edge list.
+#' @noRd
+.mcml_check_roles <- function(x, action, actor, time, order, session, from, to,
+                              weight, cols) {
+  edge_args <- c(from = !is.null(from), to = !is.null(to),
+                 weight = !is.null(weight))
+  if (!is.data.frame(x)) {
+    if (any(edge_args) || !is.null(cols)) {
+      stop(errorCondition(
+        "`from`, `to`, `weight` and `cols` apply to a data frame.",
+        class = "nestimate_bad_input", call = NULL))
+    }
     return(FALSE)
   }
-  all(grepl("^(t|time|step)[0-9]+$", tolower(nms)))
+  .check_declared_columns(x, "build_mcml()", action = action, actor = actor,
+                          time = time, order = order, session = session,
+                          from = from, to = to, weight = weight, cols = cols)
+  is_edge_list <- any(edge_args)
+  if (is_edge_list) {
+    single <- all(lengths(list(from, to)) == 1L) && length(weight) <= 1L
+    if (!all(edge_args[c("from", "to")]) || !single) {
+      stop(errorCondition(
+        "An edge list needs one `from` and one `to` column, and at most one `weight`.",
+        class = "nestimate_bad_input", call = NULL))
+    }
+    if (!is.null(action) || !is.null(cols)) {
+      stop(errorCondition(
+        "Declare an edge list (`from`, `to`), an event log (`action`) or positions (`cols`), not several.",
+        class = "nestimate_bad_input", call = NULL))
+    }
+    return(TRUE)
+  }
+  if (!is.null(action) || !is.null(cols) || !is.null(.marked_positions(x))) {
+    return(FALSE)
+  }
+  # columns of 0 and 1 could be one-hot codes or positions: no reading is guessed
+  if (all(vapply(x, .is_binary_column, logical(1)))) {
+    stop(errorCondition(
+      sprintf(paste0("build_mcml(): these columns hold only 0 and 1, so they could ",
+                     "be one-hot codes or positions: %s. Set `cols` if they are ",
+                     "positions; for one-hot data pass ",
+                     "build_network(format = \"onehot\")."),
+              paste(sprintf("`%s`", utils::head(names(x), 6L)), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  positions <- c(.categorical_positions(x), .numeric_position_run(x))
+  if (!setequal(positions, names(x))) {
+    stop(errorCondition(
+      sprintf(paste0("build_mcml(): no column role is declared, and these columns ",
+                     "are not all a numbered run of positions (T1, T2, ...): %s. ",
+                     "Set `from` and `to` for an edge list, `action` for an event ",
+                     "log, or `cols` for wide sequences."),
+              paste(sprintf("`%s`", utils::head(names(x), 6L)), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  FALSE
 }
 
 #' Auto-detect clusters from netobject
 #' @noRd
+# Whether build_mcml() re-counts a netobject from its data (count-based
+# methods) or aggregates its weight matrix (everything else).
+.mcml_recounts <- function(x) {
+  net_method <- x$method %||% "relative"
+  count_methods <- c("relative", "frequency", "co_occurrence",
+                     "tna", "ftna", "cna", "wcna", "wtna",
+                     "wtna_cooccurrence", "wtna_transition")
+  # a one-hot network's data are 0 and 1 per code, not positions of states
+  net_method %in% count_methods && !.is_onehot_params(x$params)
+}
+
 .auto_detect_clusters <- function(x) {
   # Prefer x$nodes-embedded cluster column. x$nodes is the canonical node
   # table - if it carries a cluster column, the row order is by definition
@@ -1290,12 +1635,10 @@ build_mcml <- function(x,
   clusters <- NULL
   if (!is.null(x$nodes)) {
     cluster_cols <- c("clusters", "cluster", "groups", "group")
-    for (col in cluster_cols) {
-      if (col %in% names(x$nodes)) {
-        clusters <- x$nodes[[col]]
-        .validate_auto_clusters(clusters, "x$nodes")
-        break
-      }
+    col <- intersect(cluster_cols, names(x$nodes))
+    if (length(col) > 0L) {
+      clusters <- x$nodes[[col[1L]]]
+      .validate_auto_clusters(clusters, "x$nodes")
     }
   }
 
@@ -1314,76 +1657,92 @@ build_mcml <- function(x,
     } else if (!is.null(rownames(x$weights))) {
       rownames(x$weights)
     } else {
-      stop("Cannot align node_groups: x$nodes$label and ",
-           "rownames(x$weights) are both unavailable.", call. = FALSE)
+      stop(errorCondition(paste0("Cannot align node_groups: x$nodes$label and ",
+           "rownames(x$weights) are both unavailable."),
+        class = "nestimate_bad_input", call = NULL))
     }
 
     if (is.data.frame(ng)) {
       cluster_col <- intersect(c("cluster", "group", "layer"), names(ng))
       if (length(cluster_col) == 0L) {
-        stop("'node_groups' data.frame is missing a recognised cluster ",
-             "column (one of: cluster, group, layer).", call. = FALSE)
+        stop(errorCondition(
+          paste0(
+            "'node_groups' data.frame is missing a recognised cluster ",
+            "column (one of: cluster, group, layer)."),
+          class = "nestimate_bad_input", call = NULL))
       }
       node_col <- intersect(c("node", "name", "label", "id"), names(ng))
       if (length(node_col) == 0L) {
-        stop("'node_groups' must include a node identifier column ",
-             "(one of: node, name, label, id) so cluster assignments can ",
-             "be aligned with x$nodes by label rather than by row order. ",
-             "Add the column or pass clusters explicitly as a named list ",
-             "or vector.", call. = FALSE)
+        stop(errorCondition(
+          paste0(
+            "'node_groups' must include a node identifier column ",
+            "(one of: node, name, label, id) so cluster assignments can ",
+            "be aligned with x$nodes by label rather than by row order. ",
+            "Add the column or pass clusters explicitly as a named list ",
+            "or vector."),
+          class = "nestimate_bad_input", call = NULL))
       }
       node_values <- as.character(ng[[node_col[1L]]])
       cluster_values <- as.character(ng[[cluster_col[1L]]])
       if (any(is.na(node_values) | !nzchar(node_values))) {
-        stop("'node_groups' node column must not contain missing or empty values.",
-             call. = FALSE)
+        stop(errorCondition(
+          "'node_groups' node column must not contain missing or empty values.",
+          class = "nestimate_bad_input", call = NULL))
       }
       .validate_auto_clusters(cluster_values, "node_groups")
       duplicated_nodes <- unique(node_values[duplicated(node_values)])
       if (length(duplicated_nodes) > 0L) {
-        stop("'node_groups' assigns duplicate rows to node(s): ",
-             paste(utils::head(duplicated_nodes, 5L), collapse = ", "),
-             call. = FALSE)
+        stop(errorCondition(
+          paste0(
+            "'node_groups' assigns duplicate rows to node(s): ",
+            paste(utils::head(duplicated_nodes, 5L), collapse = ", ")),
+          class = "nestimate_bad_input", call = NULL))
       }
       lookup <- setNames(cluster_values, node_values)
     } else if (is.atomic(ng) && !is.null(names(ng))) {
       node_values <- names(ng)
       cluster_values <- as.character(ng)
       if (any(is.na(node_values) | !nzchar(node_values))) {
-        stop("'node_groups' names must not contain missing or empty values.",
-             call. = FALSE)
+        stop(errorCondition(
+          "'node_groups' names must not contain missing or empty values.",
+          class = "nestimate_bad_input", call = NULL))
       }
       .validate_auto_clusters(cluster_values, "node_groups")
       duplicated_nodes <- unique(node_values[duplicated(node_values)])
       if (length(duplicated_nodes) > 0L) {
-        stop("'node_groups' assigns duplicate rows to node(s): ",
-             paste(utils::head(duplicated_nodes, 5L), collapse = ", "),
-             call. = FALSE)
+        stop(errorCondition(
+          paste0(
+            "'node_groups' assigns duplicate rows to node(s): ",
+            paste(utils::head(duplicated_nodes, 5L), collapse = ", ")),
+          class = "nestimate_bad_input", call = NULL))
       }
       lookup <- setNames(cluster_values, node_values)
     } else {
-      stop("'node_groups' must be a data.frame with node + cluster ",
-           "columns, or a named atomic vector keyed by node label. ",
-           "Unnamed vectors cannot be safely aligned to x$nodes.",
-           call. = FALSE)
+      stop(errorCondition(
+        paste0(
+          "'node_groups' must be a data.frame with node + cluster ",
+          "columns, or a named atomic vector keyed by node label. ",
+          "Unnamed vectors cannot be safely aligned to x$nodes."),
+        class = "nestimate_bad_input", call = NULL))
     }
 
     missing_nodes <- setdiff(target_labels, names(lookup))
     if (length(missing_nodes) > 0L) {
-      stop(sprintf(
+      stop(errorCondition(sprintf(
         paste0("node_groups is missing cluster assignments for %d node(s) ",
                "present in x$nodes/weights: %s"),
         length(missing_nodes),
         paste(utils::head(missing_nodes, 5L), collapse = ", ")
-      ), call. = FALSE)
+      ),
+        class = "nestimate_bad_input", call = NULL))
     }
     clusters <- unname(lookup[target_labels])
   }
 
   if (is.null(clusters)) {
-    stop("No clusters found in netobject. ",
-         "Add a 'clusters' column to nodes or provide clusters argument.",
-         call. = FALSE)
+    stop(errorCondition(paste0("No clusters found in netobject. ",
+         "Add a 'clusters' column to nodes or provide clusters argument."),
+      class = "nestimate_bad_input", call = NULL))
   }
   clusters
 }
@@ -1391,8 +1750,11 @@ build_mcml <- function(x,
 .validate_auto_clusters <- function(clusters, source) {
   clusters <- as.character(clusters)
   if (any(is.na(clusters) | !nzchar(clusters))) {
-    stop(source, " cluster assignments must not contain missing or empty values.",
-         call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        source,
+        " cluster assignments must not contain missing or empty values."),
+      class = "nestimate_bad_input", call = NULL))
   }
   invisible(TRUE)
 }
@@ -1402,7 +1764,7 @@ build_mcml <- function(x,
 .build_cluster_lookup <- function(clusters, all_nodes) {
   if (is.data.frame(clusters)) { # nocov start
     # Defensive: .normalize_clusters converts df to list before this is called
-    stopifnot(ncol(clusters) >= 2)
+    .assert(ncol(clusters) >= 2)
     nodes <- as.character(clusters[[1]])
     groups <- as.character(clusters[[2]])
     clusters <- split(nodes, groups)
@@ -1412,6 +1774,8 @@ build_mcml <- function(x,
     # Named list: cluster_name -> node vector
     .validate_cluster_partition(clusters, all_nodes)
     lookup <- character(0)
+    # A loop on purpose: later clusters overwrite earlier ones node by node,
+    # and the lookup keeps first-assignment order.
     for (cl_name in names(clusters)) {
       nodes <- clusters[[cl_name]]
       lookup[nodes] <- cl_name
@@ -1419,9 +1783,10 @@ build_mcml <- function(x,
     # Verify all nodes are mapped
     unmapped <- setdiff(all_nodes, names(lookup))
     if (length(unmapped) > 0) {
-      stop("Unmapped nodes: ",
-           paste(utils::head(unmapped, 5), collapse = ", "),
-           call. = FALSE)
+      stop(errorCondition(
+        paste0("Unmapped nodes: ",
+           paste(utils::head(unmapped, 5), collapse = ", ")),
+        class = "nestimate_bad_input", call = NULL))
     }
     return(lookup)
   }
@@ -1429,9 +1794,10 @@ build_mcml <- function(x,
   if (is.character(clusters) || is.factor(clusters)) {
     clusters <- as.character(clusters)
     if (length(clusters) != length(all_nodes)) {
-      stop("Membership vector length (", length(clusters),
-           ") must equal number of unique nodes (", length(all_nodes), ")",
-           call. = FALSE)
+      stop(errorCondition(
+        paste0("Membership vector length (", length(clusters),
+           ") must equal number of unique nodes (", length(all_nodes), ")"),
+        class = "nestimate_bad_input", call = NULL))
     }
     lookup <- setNames(clusters, all_nodes)
     return(lookup)
@@ -1439,16 +1805,18 @@ build_mcml <- function(x,
 
   if (is.numeric(clusters) || is.integer(clusters)) {
     if (length(clusters) != length(all_nodes)) {
-      stop("Membership vector length (", length(clusters),
-           ") must equal number of unique nodes (", length(all_nodes), ")",
-           call. = FALSE)
+      stop(errorCondition(
+        paste0("Membership vector length (", length(clusters),
+           ") must equal number of unique nodes (", length(all_nodes), ")"),
+        class = "nestimate_bad_input", call = NULL))
     }
     lookup <- setNames(as.character(clusters), all_nodes)
     return(lookup)
   }
 
-  stop("clusters must be a named list, character/numeric vector, or column name",
-       call. = FALSE)
+  stop(errorCondition(
+    "clusters must be a named list, character/numeric vector, or column name",
+    class = "nestimate_bad_input", call = NULL))
 }
 
 #' Empirical first-state distribution from a wide sequence data.frame.
@@ -1481,59 +1849,76 @@ build_mcml <- function(x,
                                      method, type, directed,
                                      compute_within, data = NULL) {
   if (!is.character(from_nodes) || !is.character(to_nodes)) {
-    stop("'from_nodes' and 'to_nodes' must be character vectors.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'from_nodes' and 'to_nodes' must be character vectors.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (length(from_nodes) != length(to_nodes) ||
       length(from_nodes) != length(weights)) {
-    stop("'from_nodes', 'to_nodes', and 'weights' must have the same length.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'from_nodes', 'to_nodes', and 'weights' must have the same length.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (any(is.na(from_nodes) | !nzchar(from_nodes) |
           is.na(to_nodes) | !nzchar(to_nodes))) {
-    stop("'from_nodes' and 'to_nodes' must not contain missing or empty values.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'from_nodes' and 'to_nodes' must not contain missing or empty values.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.numeric(weights) || any(is.na(weights) | !is.finite(weights))) {
-    stop("'weights' must be a finite non-missing numeric vector.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'weights' must be a finite non-missing numeric vector.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (any(weights < 0)) {
-    stop("'weights' must not contain negative values.", call. = FALSE)
+    stop(errorCondition(
+      "'weights' must not contain negative values.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.list(cluster_list) || is.data.frame(cluster_list)) {
-    stop("'cluster_list' must be a named list.", call. = FALSE)
+    stop(errorCondition(
+      "'cluster_list' must be a named list.",
+      class = "nestimate_bad_input", call = NULL))
   }
   cluster_nodes <- sort(unique(unlist(cluster_list, use.names = FALSE)))
   .validate_cluster_partition(cluster_list, cluster_nodes)
   if (!is.character(cluster_lookup) || is.null(names(cluster_lookup))) {
-    stop("'cluster_lookup' must be a named character vector.", call. = FALSE)
+    stop(errorCondition(
+      "'cluster_lookup' must be a named character vector.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (any(is.na(names(cluster_lookup)) | !nzchar(names(cluster_lookup))) ||
       any(is.na(cluster_lookup) | !nzchar(cluster_lookup))) {
-    stop("'cluster_lookup' names and values must not be missing or empty.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'cluster_lookup' names and values must not be missing or empty.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (anyDuplicated(names(cluster_lookup))) {
-    stop("'cluster_lookup' names must be unique.", call. = FALSE)
+    stop(errorCondition(
+      "'cluster_lookup' names must be unique.",
+      class = "nestimate_bad_input", call = NULL))
   }
   missing_lookup <- setdiff(unique(c(from_nodes, to_nodes)),
                             names(cluster_lookup))
   if (length(missing_lookup) > 0L) {
-    stop("'cluster_lookup' is missing node(s): ",
-         paste(utils::head(missing_lookup, 5L), collapse = ", "),
-         call. = FALSE)
+    stop(errorCondition(
+      paste0("'cluster_lookup' is missing node(s): ",
+         paste(utils::head(missing_lookup, 5L), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
   unknown_clusters <- setdiff(unique(unname(cluster_lookup)),
                               names(cluster_list))
   if (length(unknown_clusters) > 0L) {
-    stop("'cluster_lookup' contains unknown cluster(s): ",
-         paste(utils::head(unknown_clusters, 5L), collapse = ", "),
-         call. = FALSE)
+    stop(errorCondition(
+      paste0("'cluster_lookup' contains unknown cluster(s): ",
+         paste(utils::head(unknown_clusters, 5L), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.logical(compute_within) || length(compute_within) != 1L ||
       is.na(compute_within)) {
-    stop("'compute_within' must be TRUE or FALSE.", call. = FALSE)
+    stop(errorCondition(
+      "'compute_within' must be TRUE or FALSE.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   # Sort clusters alphabetically (TNA convention)
@@ -1584,10 +1969,7 @@ build_mcml <- function(x,
   # otherwise (edgelist or no data) we fall back to the column-sum proxy
   # documented earlier -- there is no first-state to read off an edgelist.
   is_edgelist_data <- identical(attr(data, "source"), "edgelist")
-  is_seq_for_inits <- is.data.frame(data) && !is_edgelist_data &&
-    !any(tolower(names(data)) %in%
-    c("from", "source", "src", "v1", "node1", "i",
-      "to", "target", "tgt", "v2", "node2", "j"))
+  is_seq_for_inits <- is.data.frame(data) && !is_edgelist_data
   between_inits <- if (is_seq_for_inits) {
     # tna-equivalent macro inits: tabulate column 1 (first time-step) of the
     # wide sequence, drop NAs, map each first state to its cluster, normalise.
@@ -1621,34 +2003,36 @@ build_mcml <- function(x,
   #   * Edgelist input (each row is a single from -> to transition):
   #     build 2-column pseudo-sequences, each row representing one
   #     transition. Resampling rows = resampling transitions, which
-  #     is the correct bootstrap at the edge level.
+  #     is the correct bootstrap at the edge level. The edge weights
+  #     travel as the "weight" attribute, so a resample sums the weights
+  #     of the rows it draws, as the fit does.
+  #
+  # Windowed sequences keep their window attributes, so a resample counts
+  # the same block pairs as the fit (.mcml_sequence_pairs()).
   between_seq_data <- NULL
   within_seq_data_list <- NULL
-  is_seq <- is.data.frame(data) && !is_edgelist_data &&
-    !any(tolower(names(data)) %in%
-    c("from", "source", "src", "v1", "node1", "i",
-      "to", "target", "tgt", "v2", "node2", "j"))
+  is_seq <- is.data.frame(data) && !is_edgelist_data
 
   if (is_seq) {
     # Recode sequences to cluster labels
-    between_seq_data <- as.data.frame(
+    between_seq_data <- .mcml_keep_window(as.data.frame(
       lapply(data, function(col) {
         recoded <- unname(cluster_lookup[as.character(col)])
         recoded
       }),
       stringsAsFactors = FALSE
-    )
+    ), data)
 
     # Filter sequences per cluster (keep only that cluster's nodes, NA others)
     within_seq_data_list <- lapply(cluster_list, function(cl_nodes) {
-      as.data.frame(
+      .mcml_keep_window(as.data.frame(
         lapply(data, function(col) {
           vals <- as.character(col)
           vals[!vals %in% cl_nodes] <- NA_character_
           vals
         }),
         stringsAsFactors = FALSE
-      )
+      ), data)
     })
   } else if (length(from_nodes) > 0L) {
     # Edgelist branch: every transition -> one 2-row pseudo-sequence.
@@ -1662,6 +2046,7 @@ build_mcml <- function(x,
       stringsAsFactors = FALSE
     )
     attr(between_seq_data, "source") <- "edgelist"
+    attr(between_seq_data, "weight") <- unname(weights)
 
     within_seq_data_list <- lapply(cluster_list, function(cl_nodes) {
       keep <- from_nodes %in% cl_nodes & to_nodes %in% cl_nodes
@@ -1671,6 +2056,7 @@ build_mcml <- function(x,
         stringsAsFactors = FALSE
       )
       attr(df, "source") <- "edgelist"
+      attr(df, "weight") <- unname(weights[keep])
       df
     })
   }
@@ -1702,7 +2088,9 @@ build_mcml <- function(x,
         # multi-node branch (1x1 [N] -> [1.0]; 1x1 [0] stays [0]).
         keep_self <- w_from %in% cl_nodes & w_to %in% cl_nodes
         self_weight <- if (any(keep_self)) {
-          net_aggregate_weights(w_w[keep_self], method)
+          # one node pair: one possible edge, so "density" is the sum, as
+          # the macro layer's sum / (n_i * n_j)
+          net_aggregate_weights(w_w[keep_self], method, n_possible = 1)
         } else { 0 }
         within_raw <- matrix(self_weight, 1, 1,
                              dimnames = list(cl_nodes, cl_nodes))
@@ -1726,7 +2114,7 @@ build_mcml <- function(x,
           fc <- factor(cf, levels = cl_nodes)
           tc <- factor(ct, levels = cl_nodes)
           agg <- tapply(cw, list(fc, tc), function(w) {
-            net_aggregate_weights(w, method)
+            net_aggregate_weights(w, method, n_possible = 1)
           }, default = NA_real_)
           agg[is.na(agg)] <- 0
           within_raw[] <- as.numeric(agg)
@@ -1809,48 +2197,38 @@ build_mcml <- function(x,
 #' Build MCML from edge list data.frame
 #' @noRd
 .build_mcml_edgelist <- function(df, clusters, method, type,
-                                  directed, compute_within) {
-
-  col_names <- tolower(names(df))
-
-  # Detect from/to columns
-  from_col <- which(col_names %in% c("from", "source", "src",
-                                       "v1", "node1", "i"))[1]
-  to_col <- which(col_names %in% c("to", "target", "tgt",
-                                     "v2", "node2", "j"))[1]
-  if (is.na(from_col)) from_col <- 1L
-  if (is.na(to_col)) {
-    to_col <- setdiff(seq_len(ncol(df)), from_col)[1L]
+                                  directed, compute_within, from = "from",
+                                  to = "to", weight = NULL) {
+  if (identical(from, to)) {
+    stop(errorCondition(
+      "Edge-list input must include at least two endpoint columns.",
+      class = "nestimate_bad_input", call = NULL))
   }
-  if (is.na(to_col) || from_col == to_col) {
-    stop("Edge-list input must include at least two endpoint columns.",
-         call. = FALSE)
-  }
-
-  # Detect weight column
-  weight_col <- which(col_names %in% c("weight", "w", "value", "strength"))[1]
-  has_weight <- !is.na(weight_col)
-
-  from_vals <- as.character(df[[from_col]])
-  to_vals <- as.character(df[[to_col]])
+  has_weight <- !is.null(weight)
+  from_vals <- as.character(df[[from]])
+  to_vals <- as.character(df[[to]])
   if (any(is.na(from_vals) | !nzchar(from_vals) |
           is.na(to_vals) | !nzchar(to_vals))) {
-    stop("Edge-list source and target columns must not contain missing or empty values.",
-         call. = FALSE)
+    stop(errorCondition(
+      "Edge-list source and target columns must not contain missing or empty values.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   if (has_weight) {
-    weights <- df[[weight_col]]
+    weights <- df[[weight]]
     if (!is.numeric(weights)) {
-      stop("Edge-list weight column must be numeric.", call. = FALSE)
+      stop(errorCondition("Edge-list weight column must be numeric.",
+        class = "nestimate_bad_input", call = NULL))
     }
     if (any(is.na(weights) | !is.finite(weights))) {
-      stop("Edge-list weight column must contain finite non-missing values.",
-           call. = FALSE)
+      stop(errorCondition(
+        "Edge-list weight column must contain finite non-missing values.",
+        class = "nestimate_bad_input", call = NULL))
     }
     if (any(weights < 0)) {
-      stop("Edge-list weight column must not contain negative values.",
-           call. = FALSE)
+      stop(errorCondition(
+        "Edge-list weight column must not contain negative values.",
+        class = "nestimate_bad_input", call = NULL))
     }
   } else {
     weights <- rep(1, nrow(df))
@@ -1864,8 +2242,9 @@ build_mcml <- function(x,
     # Column name: build lookup from both from+group and to+group
     group_col <- as.character(df[[clusters]])
     if (any(is.na(group_col) | !nzchar(group_col))) {
-      stop("Edge-list cluster column must not contain missing or empty values.",
-           call. = FALSE)
+      stop(errorCondition(
+        "Edge-list cluster column must not contain missing or empty values.",
+        class = "nestimate_bad_input", call = NULL))
     }
 
     node_group <- data.frame(
@@ -1876,10 +2255,12 @@ build_mcml <- function(x,
     node_group <- unique(node_group)
     conflicts <- unique(node_group$node[duplicated(node_group$node)])
     if (length(conflicts) > 0L) {
-      stop("Edge-list cluster column assigns nodes to multiple groups: ",
-           paste(utils::head(conflicts, 5L), collapse = ", "),
-           ". Pass clusters as a named list or node-group data.frame instead.",
-           call. = FALSE)
+      stop(errorCondition(
+        paste0(
+          "Edge-list cluster column assigns nodes to multiple groups: ",
+          paste(utils::head(conflicts, 5L), collapse = ", "),
+          ". Pass clusters as a named list or node-group data.frame instead."),
+        class = "nestimate_bad_input", call = NULL))
     }
 
     full_map <- setNames(node_group$group, node_group$node)
@@ -1894,7 +2275,8 @@ build_mcml <- function(x,
   } else {
     # List or vector clusters
     if (is.null(clusters)) {
-      stop("clusters argument is required for data.frame input", call. = FALSE)
+      stop(errorCondition("clusters argument is required for data.frame input",
+        class = "nestimate_bad_input", call = NULL))
     }
 
     if (is.list(clusters) && !is.data.frame(clusters)) {
@@ -1922,26 +2304,30 @@ build_mcml <- function(x,
 
   if (is.matrix(df)) df <- as.data.frame(df, stringsAsFactors = FALSE)
 
-  stopifnot(is.data.frame(df))
+  .assert(is.data.frame(df))
 
   nc <- ncol(df)
   if (nc < 2) {
-    stop("Sequence data must have at least 2 columns (time steps)",
-         call. = FALSE)
+    stop(errorCondition(
+      "Sequence data must have at least 2 columns (time steps)",
+      class = "nestimate_bad_input", call = NULL))
   }
 
-  # Extract consecutive pairs: (col[t], col[t+1]) for all rows
-  pairs <- lapply(seq_len(nc - 1), function(t) {
-    from_t <- as.character(df[[t]])
-    to_t <- as.character(df[[t + 1]])
-    data.frame(from = from_t, to = to_t, stringsAsFactors = FALSE)
-  })
-  pairs <- as.data.frame(data.table::rbindlist(pairs))
+  # Extract the counted pairs for all rows: consecutive columns
+  # (col[t], col[t+1]), or the block pairs of a windowed sequence
+  # (a windowed frame of one window per sequence has none: character(0))
+  col_pairs <- .mcml_sequence_pairs(df)
+  column_states <- function(cols) {
+    as.character(unlist(lapply(cols, function(j) as.character(df[[j]])),
+                        use.names = FALSE))
+  }
+  pair_from <- column_states(col_pairs[, 1L])
+  pair_to <- column_states(col_pairs[, 2L])
 
   # Remove NA pairs
-  valid <- !is.na(pairs$from) & !is.na(pairs$to)
-  from_vals <- pairs$from[valid]
-  to_vals <- pairs$to[valid]
+  valid <- !is.na(pair_from) & !is.na(pair_to)
+  from_vals <- pair_from[valid]
+  to_vals <- pair_to[valid]
   weights <- rep(1, length(from_vals))
 
   observed_nodes <- as.character(unlist(df, use.names = FALSE))
@@ -1949,7 +2335,8 @@ build_mcml <- function(x,
   all_nodes <- sort(unique(observed_nodes))
 
   if (is.null(clusters)) {
-    stop("clusters argument is required for sequence data", call. = FALSE)
+    stop(errorCondition("clusters argument is required for sequence data",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   if (is.list(clusters) && !is.data.frame(clusters)) {
@@ -1966,25 +2353,74 @@ build_mcml <- function(x,
                             data = df)
 }
 
+#' Column pairs a sequence frame's transitions are counted between
+#'
+#' Consecutive columns, or for windowed sequences (the `windowed`,
+#' `window_size` and `window_span` attributes build_network() sets from
+#' `params = list(window_size = )`) every position of one block of
+#' `window_size * window_span` columns to every position of the next, as
+#' .count_transitions_wide() counts them.
+#' @param df A wide sequence data.frame.
+#' @return A two-column integer matrix of (from, to) column indices.
+#' @noRd
+.mcml_sequence_pairs <- function(df) {
+  nc <- ncol(df)
+  if (!isTRUE(attr(df, "windowed"))) {
+    return(cbind(seq_len(nc - 1L), seq_len(nc - 1L) + 1L))
+  }
+  size <- as.integer(attr(df, "window_size") %||% 2L)
+  span <- as.integer(attr(df, "window_span") %||% 1L)
+  width <- size * span
+  n_blocks <- nc %/% width - as.integer(nc %% width == 0L)
+  blocks <- lapply(seq_len(max(n_blocks, 0L)), function(i) {
+    from_cols <- seq((i - 1L) * width + 1L, i * width)
+    to_cols <- seq(i * width + 1L, min(nc, (i + 1L) * width))
+    as.matrix(expand.grid(from = from_cols, to = to_cols))
+  })
+  if (length(blocks) == 0L) return(matrix(integer(0), ncol = 2L))
+  pairs <- do.call(rbind, blocks)
+  storage.mode(pairs) <- "integer"
+  pairs
+}
+
+#' Carry the window attributes of a sequence frame over to a recoding of it
+#' @noRd
+.mcml_keep_window <- function(recoded, source) {
+  kept <- intersect(names(attributes(source)),
+                    c("windowed", "window_size", "window_span"))
+  attributes(recoded)[kept] <- attributes(source)[kept]
+  recoded
+}
+
 #' Process weights based on type
 #' @noRd
 .process_weights <- function(raw_weights, type, directed = TRUE) {
   if (!is.matrix(raw_weights) || !is.numeric(raw_weights)) {
-    stop("'raw_weights' must be a numeric matrix.", call. = FALSE)
+    stop(errorCondition(
+      "'raw_weights' must be a numeric matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (nrow(raw_weights) != ncol(raw_weights)) {
-    stop("'raw_weights' must be a square matrix.", call. = FALSE)
+    stop(errorCondition(
+      "'raw_weights' must be a square matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.character(type) || length(type) != 1L || is.na(type)) {
-    stop("'type' must be a single non-missing character value.", call. = FALSE)
+    stop(errorCondition(
+      "'type' must be a single non-missing character value.",
+      class = "nestimate_bad_input", call = NULL))
   }
   valid_types <- c("raw", "frequency", "cooccurrence", "tna")
   if (!type %in% valid_types) {
-    stop("'type' must be one of: ",
-         paste(valid_types, collapse = ", "), call. = FALSE)
+    stop(errorCondition(
+      paste0("'type' must be one of: ",
+         paste(valid_types, collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.logical(directed) || length(directed) != 1L || is.na(directed)) {
-    stop("'directed' must be TRUE or FALSE.", call. = FALSE)
+    stop(errorCondition(
+      "'directed' must be TRUE or FALSE.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   if (!isTRUE(directed) || type == "cooccurrence") {
@@ -2010,27 +2446,57 @@ build_mcml <- function(x,
   raw_weights # nocov
 }
 
-#' Promote the Layers of an mcml to Networks
+#' Convert the layers of an MCML model to a group of networks
 #'
-#' Converts an \code{mcml} object into a \code{netobject_group}: one
-#' netobject for the cluster-level (macro) layer, and one per cluster for the
+#' @description
+#' `as_tna()` turns an `mcml` object into a `netobject_group`: one network
+#' for the cluster-level (macro) layer, followed by one per cluster for the
 #' within-cluster layers. The stored weights are carried over as they are --
-#' nothing is re-normalised here, so the aggregation chosen when the
-#' \code{mcml} was built is what the networks hold.
+#' nothing is re-normalised -- so the networks hold the aggregation and
+#' `type` chosen when the `mcml` was built. Despite its name it returns
+#' Nestimate networks, not `tna` models; a `tna` model passed to it is
+#' returned unchanged.
 #'
-#' This is the step that lets an MCML result flow into the verbs that take a
-#' group of networks (printing, network-metric summaries, rendering with
-#' cograph).
+#' This is the step that lets an MCML result reach the verbs that take a
+#' group of networks: printing, the network metrics of [summary()],
+#' [bootstrap_network()] (for an `mcml` built from sequences, whose layers
+#' keep them; the layers of a [cluster_summary()] result carry none) and
+#' drawing with cograph.
 #'
-#' @param x An \code{mcml} object created by \code{\link{cluster_summary}} or
-#'   \code{\link{build_mcml}}.
+#' @param x An `mcml` object from [cluster_summary()] or [build_mcml()]. The
+#'   default method also takes a `tna` model.
+#' @param expand For the `mcml` method: clusters whose member states replace
+#'   the collapsed cluster node in the macro network, as in
+#'   [macro_network()]. Default `NULL` (the macro network stays fully
+#'   collapsed). The within-cluster networks are not affected. It needs an
+#'   `mcml` that [build_mcml()] built from a wide sequence frame, a sequence
+#'   matrix or an event log; one from [cluster_summary()], an edge list, a
+#'   `netobject` or a `tna` model raises an error of class
+#'   `nestimate_no_expand_source`.
+#' @param ... Not used.
 #'
-#' @return A \code{netobject_group}: a named list whose first element is
-#'   \code{macro} (the k x k cluster-level network) followed by one element
-#'   per cluster, each a \code{netobject}/\code{cograph_network} carrying
-#'   \code{$weights}, \code{$inits}, \code{$nodes}, \code{$edges} and the
-#'   recorded \code{$method} (\code{"relative"} for an mcml whose weights are
-#'   already row-normalised, \code{"frequency"} otherwise).
+#' @return A `netobject_group`: a named list whose first element, `macro`, is
+#'   the k x k cluster-level network, followed by one network per cluster.
+#'   Print it for one row per layer (nodes, edges, weight range), call
+#'   [summary()] for the network metrics of each layer, and draw a layer
+#'   with `cograph::splot()`. Each
+#'   element is a `netobject` (class `c("netobject", "cograph_network")`)
+#'   with the layer's weights, initial probabilities, node and edge tables
+#'   and data, and records `method = "relative"` when the `mcml` holds
+#'   row-normalised weights (`type = "tna"`) and `method = "frequency"` for
+#'   counts (`type` `"raw"`, `"frequency"` or `"cooccurrence"`) and for the
+#'   aggregates of [cluster_summary()]. An undirected `mcml` (`type =
+#'   "cooccurrence"` or `directed = FALSE`) also records
+#'   `params$symmetrize = TRUE`, and one built from a weighted edge list
+#'   carries the edge weights in its data, so the resampling verbs recount
+#'   each layer as it was fitted. An `mcml` built with a `method` other
+#'   than `"sum"` records it as `params$aggregation`, so
+#'   [bootstrap_network()] combines the transitions of each resample the
+#'   same way. With
+#'   `expand`, the `macro` element is the mixed-resolution network of
+#'   [macro_network()] instead of the fully collapsed one. The default
+#'   method returns a `tna` model unchanged and raises an error for any
+#'   other class.
 #'
 #' @details
 #' ## Workflow
@@ -2046,20 +2512,14 @@ build_mcml <- function(x,
 #' summary(nets)    # network metrics per layer
 #' }
 #'
-#' ## Zero-out-degree (sink) nodes
+#' ## Sink nodes
 #'
-#' Every cluster is returned, regardless of its row sums. A node with zero
-#' outgoing weight is a legitimate sink (a terminal state); its row in the
-#' wrapped network is left all-zero. This holds for both
-#' \code{net_method = "relative"} and \code{"frequency"} -- the stored
-#' weights are never re-normalised, so a sink row needs no special handling.
-#' Inspect \code{rowSums(x$clusters[[cl]]$weights)} to find sink nodes.
+#' Every cluster is returned, whatever its row sums. A node with no outgoing
+#' weight is a legitimate sink (a terminal state), and its row stays all
+#' zero in the network, for `method = "relative"` and `"frequency"` alike:
+#' the stored weights are never re-normalised, so a sink row needs no
+#' special handling.
 #'
-#' @param expand For the \code{mcml} method, names of clusters whose member
-#'   states replace the collapsed cluster node in the \code{macro} layer (see
-#'   \code{\link{macro_network}}). \code{NULL} (default) keeps the macro
-#'   fully collapsed. The per-cluster layers are unaffected.
-#' @param ... Passed to methods.
 #' @export
 #' @seealso
 #'   \code{\link{cluster_summary}} and \code{\link{build_mcml}} to create the
@@ -2081,12 +2541,15 @@ as_tna <- function(x, ...) {
 }
 
 #' @rdname as_tna
-#' @return The \code{mcml} method returns that \code{netobject_group}, each
-#'   layer keeping the data the corresponding \code{mcml} layer carried. With
-#'   \code{expand}, its \code{macro} element is the mixed-resolution network
-#'   of \code{\link{macro_network}} rather than the fully collapsed one.
 #' @export
 as_tna.mcml <- function(x, expand = NULL, ...) {
+  # the result keeps the colours of the network it came from
+  call <- match.call(expand.dots = TRUE)
+  call[[1L]] <- .as_tna_mcml_impl
+  .carry_state_colors(eval(call, parent.frame()), x)
+}
+
+.as_tna_mcml_impl <- function(x, expand = NULL, ...) {
   # `expand` replaces the collapsed macro layer with the mixed-resolution
   # network from macro_network(): the named clusters shown as their member
   # states, every other cluster still one node. The per-cluster layers are
@@ -2099,23 +2562,32 @@ as_tna.mcml <- function(x, expand = NULL, ...) {
                                  "frequency"
                                })
   }
-  # Determine the method to record on the wrapped netobjects:
-  #   * "raw"/"frequency"/"aggregate" -> "frequency" (matrix-path or counts)
-  #   * "tna" (already row-normalised) -> "relative"
+  # Determine the method to record on the wrapped netobjects. It is the
+  # estimator the resampling verbs (bootstrap_network(), permutation(), ...)
+  # recount each layer's data with, so it must count what the fit counted:
+  #   * "raw"/"frequency"/"cooccurrence"/"aggregate" -> "frequency": counts
+  #     of consecutive pairs (or of a window's block pairs). "cooccurrence"
+  #     is the mean of those counts and their transpose, recorded as
+  #     `params$symmetrize`; the "co_occurrence" estimator counts every pair
+  #     of positions instead, a different quantity.
+  #   * "tna" (row-normalised counts) -> "relative".
   meta_type <- x$meta$type
-  net_method <- if (is.null(meta_type) ||
-                    meta_type %in% c("raw", "frequency", "aggregate")) {
-    "frequency"
-  } else {
-    "relative"
-  }
+  net_method <- if (identical(meta_type, "tna")) "relative" else "frequency"
   directed <- if (!is.null(x$meta$directed)) x$meta$directed else TRUE
+  # How the fit combined the transitions of one pair of clusters (or states):
+  # a resample combines its own rows the same way. "density" divides the
+  # macro sums by n_i * n_j and leaves the within-cluster sums undivided.
+  aggregation <- x$meta$method %||% "sum"
+  sizes <- vapply(x$cluster_members %||% list(), length, integer(1L))
+  macro_possible <- if (identical(aggregation, "density") &&
+                        length(sizes) > 0L) outer(sizes, sizes)
 
   # Macro
   if (is.null(expand)) {
-    macro_net <- .wrap_netobject(x$macro$weights, data = x$macro$data,
-                                 method = net_method, directed = directed,
-                                 inits = x$macro$inits)
+    macro_net <- .mcml_layer_netobject(x$macro, method = net_method,
+                                       directed = directed,
+                                       aggregation = aggregation,
+                                       n_possible = macro_possible)
   }
 
   # Per-cluster. Every cluster is kept. A zero-sum row is a legitimate sink
@@ -2126,9 +2598,10 @@ as_tna.mcml <- function(x, expand = NULL, ...) {
   # over-conservative and is no longer done.
   cluster_nets <- if (!is.null(x$clusters)) {
     nets <- lapply(names(x$clusters), function(cl) {
-      .wrap_netobject(x$clusters[[cl]]$weights, data = x$clusters[[cl]]$data,
-                      method = net_method, directed = directed,
-                      inits = x$clusters[[cl]]$inits)
+      .mcml_layer_netobject(x$clusters[[cl]], method = net_method,
+                            directed = directed,
+                            aggregation = if (identical(aggregation, "density"))
+                              "sum" else aggregation)
     })
     names(nets) <- names(x$clusters)
     nets
@@ -2142,24 +2615,67 @@ as_tna.mcml <- function(x, expand = NULL, ...) {
 }
 
 
+#' One mcml layer as a netobject the resampling verbs recount exactly
+#'
+#' The parameters tell .precompute_per_sequence() how the fit counted the
+#' layer's data: `symmetrize` when the stored weights are (W + t(W)) / 2 of
+#' the counts W (an undirected fit), and `row_weight` naming the column that
+#' holds each edge-list row's weight, so a resample sums the weights of the
+#' rows it draws, as the fit does. A fit that combined the weights of a pair
+#' other than by their sum records it as `aggregation` (with `n_possible`,
+#' the number of possible state pairs per cell, for the macro "density"), so
+#' bootstrap_network() combines each resample's rows the same way.
+#' @param layer An mcml layer (weights, inits, data).
+#' @param method,directed As recorded by as_tna.mcml().
+#' @param aggregation The fit's `method` (see net_aggregate_weights()).
+#' @param n_possible For "density": a cluster-by-cluster matrix of the
+#'   possible state pairs, or NULL.
+#' @return A netobject.
+#' @noRd
+.mcml_layer_netobject <- function(layer, method, directed,
+                                  aggregation = "sum", n_possible = NULL) {
+  data <- layer$data
+  params <- list()
+  if (!isTRUE(directed)) params$symmetrize <- TRUE
+  row_weight <- attr(data, "weight")
+  if (is.data.frame(data) && !is.null(row_weight)) {
+    data$weight <- row_weight
+    params$cols <- c("from", "to")
+    params$row_weight <- "weight"
+  }
+  if (!identical(aggregation, "sum")) {
+    params$aggregation <- aggregation
+    params$n_possible <- n_possible
+  }
+  .wrap_netobject(layer$weights, data = data, method = method,
+                  directed = directed, inits = layer$inits, params = params)
+}
+
 #' Wrap a weight matrix + optional data into a minimal netobject
 #' @noRd
 .wrap_netobject <- function(mat, data = NULL, method = "relative",
-                            directed = TRUE, inits = NULL) {
+                            directed = TRUE, inits = NULL, params = list()) {
   if (!is.matrix(mat) || !is.numeric(mat)) {
-    stop("'mat' must be a numeric matrix.", call. = FALSE)
+    stop(errorCondition(
+      "'mat' must be a numeric matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (nrow(mat) != ncol(mat)) {
-    stop("'mat' must be a square matrix.", call. = FALSE)
+    stop(errorCondition(
+      "'mat' must be a square matrix.",
+      class = "nestimate_bad_input", call = NULL))
   }
   .validate_mcml_matrix(mat)
   if (!is.character(method) || length(method) != 1L || is.na(method) ||
       !nzchar(method)) {
-    stop("'method' must be a single non-missing character value.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'method' must be a single non-missing character value.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (!is.logical(directed) || length(directed) != 1L || is.na(directed)) {
-    stop("'directed' must be TRUE or FALSE.", call. = FALSE)
+    stop(errorCondition(
+      "'directed' must be TRUE or FALSE.",
+      class = "nestimate_bad_input", call = NULL))
   }
   states <- rownames(mat)
   if (is.null(states)) {
@@ -2174,14 +2690,17 @@ as_tna.mcml <- function(x, expand = NULL, ...) {
   if (!is.null(inits)) {
     if (!is.numeric(inits) || length(inits) != length(states) ||
         any(is.na(inits) | !is.finite(inits))) {
-      stop("'inits' must be a finite numeric vector with one value per state.",
-           call. = FALSE)
+      stop(errorCondition(
+        "'inits' must be a finite numeric vector with one value per state.",
+        class = "nestimate_bad_input", call = NULL))
     }
     if (!is.null(names(inits))) {
       missing_inits <- setdiff(states, names(inits))
       extra_inits <- setdiff(names(inits), states)
       if (length(missing_inits) > 0L || length(extra_inits) > 0L) {
-        stop("'inits' names must match matrix state names.", call. = FALSE)
+        stop(errorCondition(
+          "'inits' names must match matrix state names.",
+          class = "nestimate_bad_input", call = NULL))
       }
       inits <- inits[states]
     } else {
@@ -2198,7 +2717,7 @@ as_tna.mcml <- function(x, expand = NULL, ...) {
       edges      = edges,
       directed   = directed,
       method     = method,
-      params     = list(),
+      params     = params,
       scaling    = NULL,
       threshold  = 0,
       n_nodes    = length(states),
@@ -2209,18 +2728,18 @@ as_tna.mcml <- function(x, expand = NULL, ...) {
       node_groups = NULL
     ),
     class = c("netobject", "cograph_network")
-  )
+  ) |> .stamp_node_fill()
 }
 
 #' @rdname as_tna
-#' @return The default method returns the input unchanged when it already
-#'   inherits from \code{tna}, and otherwise raises an error.
 #' @export
 as_tna.default <- function(x, ...) {
  if (inherits(x, "tna")) {
     return(x)
   }
-  stop("Cannot convert object of class '", class(x)[1], "' to tna", call. = FALSE)
+  stop(errorCondition(
+    paste0("Cannot convert object of class '", class(x)[1], "' to tna"),
+    class = "nestimate_bad_input", call = NULL))
 }
 
 
@@ -2228,53 +2747,64 @@ as_tna.default <- function(x, ...) {
 # as_htna -- Full node-level network grouped by cluster (for cograph::plot_htna)
 # ==============================================================================
 
-#' Build a grouped node-level network (htna) from data and a clustering
+#' Build a node-level network with clusters as node groups
 #'
-#' Builds the full node-level network from the original data and attaches a
-#' cluster grouping, producing a single \code{htna} network in which every actor
-#' is a node and cluster membership labels the actors. This is the node-level
-#' counterpart of \code{\link{build_mcml}}: where \code{build_mcml} collapses
-#' the network to a cluster-level (macro) summary, \code{as_htna} keeps every
-#' node and every transition - including the between-cluster transitions an
-#' mcml only retains in aggregate.
+#' @description
+#' `as_htna()` builds the full node-level network from the original data
+#' with [build_network()] and attaches a cluster to every node, returning a
+#' single `htna` network: every state is a node, and the clusters group the
+#' nodes. It is the node-level counterpart of [build_mcml()]: where
+#' `build_mcml()` collapses the network to a cluster-level (macro) summary,
+#' `as_htna()` keeps every node and every transition, including the
+#' between-cluster transitions an `mcml` keeps only in aggregate. It takes
+#' data with a clustering, an `mcml` (which supplies the clustering, and
+#' often the data), or a fitted `net_mmm`.
 #'
-#' \strong{Why this rebuilds from data.} An \code{mcml} stores cluster-level
-#' data (the macro sequences are recoded to cluster labels, and the per-cluster
-#' data is filtered to within-cluster nodes), so it does not retain a faithful
-#' node-level transition network. The only faithful source of node-level
-#' between-cluster transitions is the original data. \code{as_htna()} therefore
-#' rebuilds from data via \code{\link{build_network}}; an \code{mcml} supplies
-#' the cluster membership and either its retained source or explicitly supplied
-#' original data supplies the transitions.
+#' The result is an ordinary `netobject`, so the inference verbs apply to it
+#' ([bootstrap_network()], [net_centrality()], [permutation()]), and `cograph::plot_htna()` draws it as a grouped network.
 #'
-#' The result is a genuine \code{netobject}, so it supports inference
-#' (\code{\link{bootstrap_network}}, centrality, \code{\link{permutation}})
-#' and plots directly as a grouped network with cograph:
-#' \code{cograph::plot_htna(as_htna(data, clusters))}.
+#' @param x The data, in any form [build_network()] accepts (a sequence data
+#'   frame, an event log, an edge list, a transition matrix, a `netobject`
+#'   or a `tna` model); or an `mcml` object, which provides the cluster
+#'   membership and, when it was built from a wide sequence frame or an
+#'   event log, the data as well (see `data`); or a `net_mmm` fitted by
+#'   [cluster_mmm()] on an HTNA network, which is materialised into one HTNA
+#'   per sequence cluster using its preserved actor partition.
+#' @param clusters The cluster of each node: a named list of node-name
+#'   vectors, a membership vector with one value per node (in the order of
+#'   the built network's nodes, alphabetical for sequence data, or named by
+#'   node), or a two-column data frame of node and cluster names. Default `NULL`, under which the
+#'   node groups of the network (`node_groups` with `node` and `group`
+#'   columns) or an `mcml`'s clusters are used; with neither, an error is
+#'   raised. Every node must belong to a cluster, and unassigned nodes are
+#'   named in an error. A fitted `net_mmm` takes no `clusters`: passing them
+#'   raises an error.
+#' @param method The estimator passed to [build_network()]. Default
+#'   `"relative"` (row-normalised transitions).
+#' @param ... Further arguments for [build_network()], such as `actor`,
+#'   `action` and `time` for an event log. A `group` argument raises an
+#'   error, because a single network is expected.
+#' @return For data and `mcml` input, a single `htna` network (class
+#'   `c("htna", "netobject", "cograph_network")`) over all nodes. Print it for
+#'   an overview, call [summary()] for its network metrics, and draw it with
+#'   `cograph::plot_htna()`. The clusters are stored as a factor in the
+#'   `groups` column of the node table and as character values in the
+#'   `group` column of `node_groups`; `actor_levels` records their order and
+#'   is also attached to `node_groups`, so the partition survives a round
+#'   trip. For compatibility, the node table also keeps a `cluster` column,
+#'   and the membership is kept in the `"cluster_members"` attribute. A
+#'   fitted `net_mmm` returns an `htna_group`, one HTNA network per sequence
+#'   cluster, with the MMM diagnostics kept; a `net_mmm` fitted on data
+#'   without an HTNA actor partition raises an error.
+#' @details
+#' ## Why it rebuilds from data
 #'
-#' @param x Data accepted by \code{\link{build_network}} (sequence data frame,
-#'   edgelist, transition matrix, \code{netobject}, or \code{tna}); or an
-#'   \code{mcml} object, which provides the node-cluster membership and, when
-#'   it was built from wide sequence data, the retained source as well (see
-#'   \code{data}); or a fitted
-#'   \code{net_mmm} object, which is materialized into one HTNA per sequence
-#'   cluster using its preserved actor partition.
-#' @param clusters Cluster assignment: a named list of node-name vectors, a
-#'   per-node membership vector, or a two-column data frame. When \code{NULL}
-#'   and \code{x} carries node groups (or is an \code{mcml}), those are used.
-#' @param method Estimator passed to \code{\link{build_network}}. Default
-#'   \code{"relative"} (row-normalized transitions).
-#' @param ... Further arguments forwarded to \code{\link{build_network}}
-#'   (e.g. \code{actor}, \code{action}, \code{time} for long-format data).
-#' @return For data and \code{mcml} inputs, a single \code{htna} (also a \code{netobject} and
-#'   \code{cograph_network}) over all nodes. Cluster labels are stored as a
-#'   factor in \code{$nodes$groups} and as character values in
-#'   \code{$node_groups$group}; \code{$actor_levels} records their order and
-#'   is also attached to \code{$node_groups} for lossless partition round trips.
-#'   For compatibility, the result also retains \code{$nodes$cluster} and the
-#'   membership in the \code{"cluster_members"} attribute. A fitted
-#'   \code{net_mmm} returns an \code{htna_group}, one materialized HTNA network
-#'   per sequence cluster, while preserving the MMM diagnostics.
+#' It rebuilds from data because an `mcml` holds no faithful node-level
+#' network: its macro sequences are recoded to cluster labels, and its
+#' per-cluster data keep only that cluster's states, so the node-level
+#' transitions between clusters survive only in the original data. An
+#' `mcml` therefore supplies the cluster membership, and either the source
+#' it retained or the `data` passed supplies the transitions.
 #' @seealso \code{\link{build_mcml}}, \code{\link{build_network}}; plot with
 #'   \code{cograph::plot_htna()}.
 #' @export
@@ -2286,23 +2816,32 @@ as_tna.default <- function(x, ...) {
 #' clusters <- list(C1 = c("A", "B"), C2 = c("C", "D"), C3 = c("E", "F"))
 #' net <- as_htna(seqs, clusters)
 #' net
-#' \dontrun{
-#' cograph::plot_htna(net)
-#' }
+#' if (requireNamespace("cograph", quietly = TRUE)) cograph::plot_htna(net)
 as_htna <- function(x, clusters = NULL, method = "relative", ...) {
   UseMethod("as_htna")
 }
 
 #' @rdname as_htna
-#' @param data For the \code{mcml} method, the original data the mcml was built
-#'   from (sequence/edgelist/etc.). Optional when the mcml was built from wide
-#'   sequence data (long-format input counts, since \code{build_mcml()} widens
-#'   it first): that source is stashed on the object, so
-#'   \code{as_htna(mcml)} works on its own. Required for an mcml built from a
-#'   matrix, an aggregate, or an edge list, none of which retain a usable
-#'   node-level source.
+#' @param data For the `mcml` method: the original data the `mcml` was built
+#'   from. Optional when it was built from a wide sequence frame, a
+#'   character sequence matrix, or an event log (which
+#'   `build_mcml()` turns into sequences first): that source is kept on the
+#'   object, so `as_htna(mcml)` works on its own, except for an `mcml` built
+#'   with `labels`, whose kept source holds the original state names (pass
+#'   `clusters` with those names then). Required for
+#'   an `mcml` built from a matrix, an edge list, a `netobject` or a `tna`
+#'   model, which keep no usable node-level source; without it an error is
+#'   raised. Default `NULL`.
 #' @export
 as_htna.mcml <- function(x, clusters = NULL, method = "relative",
+                         data = NULL, ...) {
+  # the result keeps the colours of the network it came from
+  call <- match.call(expand.dots = TRUE)
+  call[[1L]] <- .as_htna_mcml_impl
+  .carry_state_colors(eval(call, parent.frame()), x)
+}
+
+.as_htna_mcml_impl <- function(x, clusters = NULL, method = "relative",
                          data = NULL, ...) {
   # An mcml built from sequence/edgelist data stashes that source (see
   # build_mcml), so as_htna(mcml) works on its own; reuse it when `data`
@@ -2310,12 +2849,15 @@ as_htna.mcml <- function(x, clusters = NULL, method = "relative",
   src <- attr(x, "htna_source")
   if (is.null(data) && !is.null(src)) data <- src
   if (is.null(data)) {
-    stop("This mcml carries no expandable node-level source (it was built ",
-         "from a matrix, aggregate, or edge list), so it cannot be expanded ",
-         "to an htna on its own. Pass the original data:\n",
-         "  as_htna(mcml, data = <original data>)   # reuses mcml$cluster_members\n",
-         "or equivalently as_htna(<original data>, clusters = mcml$cluster_members).",
-         call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "This mcml carries no expandable node-level source (only an mcml ",
+        "built from sequence data keeps one, not one built from a matrix, ",
+        "an edge list or a network), so it cannot be expanded ",
+        "to an htna on its own. Pass the original data:\n",
+        "  as_htna(mcml, data = <original data>)   # reuses mcml$cluster_members\n",
+        "or equivalently as_htna(<original data>, clusters = mcml$cluster_members)."),
+      class = "nestimate_bad_input", call = NULL))
   }
   if (is.null(clusters)) clusters <- x$cluster_members
   as_htna.default(data, clusters = clusters, method = method, ...)
@@ -2325,16 +2867,22 @@ as_htna.mcml <- function(x, clusters = NULL, method = "relative",
 #' @export
 as_htna.net_mmm <- function(x, clusters = NULL, method = "relative", ...) {
   if (!is.null(clusters)) {
-    stop("`clusters` is not used for a fitted `net_mmm`: its sequence ",
-         "clusters are already fitted and its HTNA actor partition is ",
-         "preserved separately.", call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "`clusters` is not used for a fitted `net_mmm`: its sequence ",
+        "clusters are already fitted and its HTNA actor partition is ",
+        "preserved separately."),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   nets <- build_network(x, method = method, ...)
   if (!inherits(nets, "htna_group")) {
-    stop("The fitted `net_mmm` does not carry an HTNA actor partition. ",
-         "Fit `cluster_mmm()` on an HTNA object, or materialize ordinary ",
-         "cluster networks with `build_network()`.", call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "The fitted `net_mmm` does not carry an HTNA actor partition. ",
+        "Fit `cluster_mmm()` on an HTNA object, or materialize ordinary ",
+        "cluster networks with `build_network()`."),
+      class = "nestimate_bad_input", call = NULL))
   }
   nets
 }
@@ -2344,9 +2892,14 @@ as_htna.net_mmm <- function(x, clusters = NULL, method = "relative", ...) {
 as_htna.default <- function(x, clusters = NULL, method = "relative", ...) {
   net <- build_network(x, method = method, ...)
   if (!inherits(net, "netobject")) {
-    stop("as_htna() expects a single node-level network; build_network() ",
-         "returned class '", class(net)[1], "'. Provide ungrouped data ",
-         "(do not pass a 'group' argument).", call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "as_htna() expects a single node-level network; build_network() ",
+        "returned class '",
+        class(net)[1],
+        "'. Provide ungrouped data ",
+        "(do not pass a 'group' argument)."),
+      class = "nestimate_bad_input", call = NULL))
   }
   node_names <- net$nodes$label
 
@@ -2356,8 +2909,11 @@ as_htna.default <- function(x, clusters = NULL, method = "relative", ...) {
     if (is.data.frame(ng) && all(c("node", "group") %in% names(ng))) {
       clusters <- stats::setNames(ng$group, ng$node)
     } else {
-      stop("'clusters' is required: a named list of node vectors, a per-node ",
-           "membership vector, or a two-column data frame.", call. = FALSE)
+      stop(errorCondition(
+        paste0(
+          "'clusters' is required: a named list of node vectors, a per-node ",
+          "membership vector, or a two-column data frame."),
+        class = "nestimate_bad_input", call = NULL))
     }
   }
   members <- .normalize_clusters(clusters, node_names)
@@ -2369,8 +2925,9 @@ as_htna.default <- function(x, clusters = NULL, method = "relative", ...) {
   )
   missing_nodes <- setdiff(node_names, names(map))
   if (length(missing_nodes) > 0L) {
-    stop("These nodes are not assigned to any cluster: ",
-         paste(missing_nodes, collapse = ", "), call. = FALSE)
+    stop(errorCondition(paste0("These nodes are not assigned to any cluster: ",
+         paste(missing_nodes, collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   cluster_labels <- unname(map[node_names])
@@ -2399,18 +2956,20 @@ as_htna.default <- function(x, clusters = NULL, method = "relative", ...) {
   if (is.data.frame(clusters)) {
     # Data frame with node and group columns
     if (ncol(clusters) < 2L) {
-      stop("clusters data.frame must have at least two columns.",
-           call. = FALSE)
+      stop(errorCondition("clusters data.frame must have at least two columns.",
+        class = "nestimate_bad_input", call = NULL))
     }
     nodes <- as.character(clusters[[1]])
     groups <- as.character(clusters[[2]])
     if (any(is.na(nodes) | !nzchar(nodes))) {
-      stop("clusters data.frame node column must not contain missing or empty values.",
-           call. = FALSE)
+      stop(errorCondition(
+        "clusters data.frame node column must not contain missing or empty values.",
+        class = "nestimate_bad_input", call = NULL))
     }
     if (any(is.na(groups) | !nzchar(groups))) {
-      stop("clusters data.frame group column must not contain missing or empty values.",
-           call. = FALSE)
+      stop(errorCondition(
+        "clusters data.frame group column must not contain missing or empty values.",
+        class = "nestimate_bad_input", call = NULL))
     }
     clusters <- split(nodes, groups)
   }
@@ -2425,8 +2984,9 @@ as_htna.default <- function(x, clusters = NULL, method = "relative", ...) {
     # Membership vector
     clusters <- .align_cluster_membership(clusters, node_names)
     if (any(is.na(clusters) | !is.finite(clusters))) {
-      stop("Membership vector must not contain missing or non-finite values.",
-           call. = FALSE)
+      stop(errorCondition(
+        "Membership vector must not contain missing or non-finite values.",
+        class = "nestimate_bad_input", call = NULL))
     }
     # Convert to list
     unique_clusters <- sort(unique(clusters))
@@ -2442,8 +3002,9 @@ as_htna.default <- function(x, clusters = NULL, method = "relative", ...) {
     clusters <- .align_cluster_membership(clusters, node_names)
     clusters <- as.character(clusters)
     if (any(is.na(clusters) | !nzchar(clusters))) {
-      stop("Membership vector must not contain missing or empty values.",
-           call. = FALSE)
+      stop(errorCondition(
+        "Membership vector must not contain missing or empty values.",
+        class = "nestimate_bad_input", call = NULL))
     }
     unique_clusters <- unique(clusters)
     cluster_list <- lapply(unique_clusters, function(k) {
@@ -2453,76 +3014,83 @@ as_htna.default <- function(x, clusters = NULL, method = "relative", ...) {
     return(cluster_list)
   }
 
-  stop("clusters must be a list, numeric vector, or factor", call. = FALSE)
+  stop(errorCondition("clusters must be a list, numeric vector, or factor",
+    class = "nestimate_bad_input", call = NULL))
 }
 
 .align_cluster_membership <- function(clusters, node_names) {
   if (length(clusters) != length(node_names)) {
-    stop("Membership vector length (", length(clusters),
-         ") must equal number of nodes (", length(node_names), ")",
-         call. = FALSE)
+    stop(errorCondition(paste0("Membership vector length (", length(clusters),
+         ") must equal number of nodes (", length(node_names), ")"),
+      class = "nestimate_bad_input", call = NULL))
   }
   nm <- names(clusters)
   if (is.null(nm)) {
     return(clusters)
   }
   if (any(is.na(nm) | !nzchar(nm))) {
-    stop("Named membership vector names must not contain missing or empty values.",
-         call. = FALSE)
+    stop(errorCondition(
+      "Named membership vector names must not contain missing or empty values.",
+      class = "nestimate_bad_input", call = NULL))
   }
   if (anyDuplicated(nm)) {
-    stop("Named membership vector names must be unique.", call. = FALSE)
+    stop(errorCondition("Named membership vector names must be unique.",
+      class = "nestimate_bad_input", call = NULL))
   }
   missing_nodes <- setdiff(node_names, nm)
   extra_nodes <- setdiff(nm, node_names)
   if (length(missing_nodes) > 0L || length(extra_nodes) > 0L) {
-    stop("Named membership vector names must match node names exactly.",
-         call. = FALSE)
+    stop(errorCondition(
+      "Named membership vector names must match node names exactly.",
+      class = "nestimate_bad_input", call = NULL))
   }
   clusters[node_names]
 }
 
 .validate_cluster_partition <- function(clusters, node_names) {
   if (!is.list(clusters) || is.data.frame(clusters)) {
-    stop("clusters must be a named list.", call. = FALSE)
+    stop(errorCondition("clusters must be a named list.",
+      class = "nestimate_bad_input", call = NULL))
   }
   cluster_names <- names(clusters)
   if (is.null(cluster_names) || any(!nzchar(cluster_names)) ||
       any(is.na(cluster_names))) {
-    stop("clusters list must have non-empty cluster names.", call. = FALSE)
+    stop(errorCondition("clusters list must have non-empty cluster names.",
+      class = "nestimate_bad_input", call = NULL))
   }
   cluster_sizes <- vapply(clusters, length, integer(1L))
   if (any(cluster_sizes == 0L)) {
-    stop("clusters list contains empty clusters: ",
-         paste(names(clusters)[cluster_sizes == 0L], collapse = ", "),
-         call. = FALSE)
+    stop(errorCondition(paste0("clusters list contains empty clusters: ",
+         paste(names(clusters)[cluster_sizes == 0L], collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   nodes <- unlist(clusters, use.names = FALSE)
   nodes <- as.character(nodes)
   if (any(is.na(nodes)) || any(!nzchar(nodes))) {
-    stop("clusters list contains missing or empty node names.",
-         call. = FALSE)
+    stop(errorCondition("clusters list contains missing or empty node names.",
+      class = "nestimate_bad_input", call = NULL))
   }
 
   unknown <- setdiff(nodes, node_names)
   if (length(unknown) > 0L) {
-    stop("Unknown nodes in clusters: ",
-         paste(utils::head(unknown, 5L), collapse = ", "), call. = FALSE)
+    stop(errorCondition(paste0("Unknown nodes in clusters: ",
+         paste(utils::head(unknown, 5L), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   duplicated_nodes <- unique(nodes[duplicated(nodes)])
   if (length(duplicated_nodes) > 0L) {
-    stop("Nodes assigned to multiple clusters: ",
-         paste(utils::head(duplicated_nodes, 5L), collapse = ", "),
-         call. = FALSE)
+    stop(errorCondition(paste0("Nodes assigned to multiple clusters: ",
+         paste(utils::head(duplicated_nodes, 5L), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   unmapped <- setdiff(node_names, nodes)
   if (length(unmapped) > 0L) {
-    stop("Unmapped nodes: ",
-         paste(utils::head(unmapped, 5L), collapse = ", "),
-         call. = FALSE)
+    stop(errorCondition(paste0("Unmapped nodes: ",
+         paste(utils::head(unmapped, 5L), collapse = ", ")),
+      class = "nestimate_bad_input", call = NULL))
   }
 
   invisible(TRUE)
@@ -2558,10 +3126,10 @@ print.mcml <- function(x, ...) {
   }
 
   cat("Clusters:\n")
-  for (cl in names(x$cluster_members)) {
-    cat("  ", cl, " (", cluster_sizes[cl], "): ",
-        paste(x$cluster_members[[cl]], collapse = ", "), "\n", sep = "")
-  }
+  cl_names <- names(x$cluster_members)
+  cat(sprintf("  %s (%s): %s\n", cl_names, cluster_sizes[cl_names],
+              vapply(x$cluster_members, paste, character(1L),
+                     collapse = ", ")), sep = "")
 
   cat("\nMacro (cluster-level) weights:\n")
   print(round(x$macro$weights, 4))
@@ -2583,18 +3151,29 @@ summary.mcml <- function(object, ...) {
 
   macro    <- as_mat(object$macro)
   cluster_mats <- lapply(object$clusters, as_mat)
-  cluster_names <- names(cluster_mats)
-  if (is.null(cluster_names))
-    cluster_names <- paste0("Cluster_", seq_along(cluster_mats))
+  # Clusters are named by the partition, which exists even when no
+  # within-cluster layers were computed (compute_within = FALSE).
+  cluster_names <- names(object$cluster_members) %||% rownames(macro) %||%
+    names(cluster_mats)
   sizes <- object$meta$cluster_sizes
   if (is.null(sizes)) sizes <- vapply(object$cluster_members, length, integer(1L))
 
-  within_total <- vapply(cluster_mats, function(mat) {
-    if (is.null(mat)) return(0)
-    sum(abs(mat[row(mat) != col(mat)]))
+  directed <- isTRUE(object$meta$directed)
+  # Total within-cluster weight, self-transitions included (they are part of
+  # the macro diagonal); NA when the layers were not computed. Every
+  # observation counts once, as on the macro diagonal: an undirected weight
+  # matrix (cluster_summary()) lists each edge twice, so its upper triangle
+  # with the diagonal is summed; undirected transition counts are the mean
+  # of the counts and their transpose, which give each transition half to
+  # A-B and half to B-A, so the whole matrix is summed.
+  edges_listed_twice <- !directed && identical(object$meta$source, "matrix")
+  within_total <- vapply(cluster_names, function(nm) {
+    mat <- cluster_mats[[nm]]
+    if (is.null(mat)) return(NA_real_)
+    if (edges_listed_twice) sum(abs(mat[upper.tri(mat, diag = TRUE)])) else
+      sum(abs(mat))
   }, numeric(1L))
 
-  directed <- isTRUE(object$meta$directed)
   if (!is.null(macro)) {
     diag0 <- macro
     diag(diag0) <- 0
@@ -2628,12 +3207,11 @@ summary.mcml <- function(object, ...) {
   if (!length(dots)) {
     return(invisible(TRUE))
   }
-  dot_names <- names(dots)
+  dot_names <- names(dots) %||% rep("", length(dots))
   dot_names[!nzchar(dot_names)] <- paste0("..", which(!nzchar(dot_names)))
-  stop(
+  stop(errorCondition(paste0(
     method, "() got unsupported argument",
     if (length(dots) == 1L) ": " else "s: ",
-    paste(dot_names, collapse = ", "),
-    call. = FALSE
-  )
+    paste(dot_names, collapse = ", ")),
+    class = "nestimate_bad_input", call = NULL))
 }

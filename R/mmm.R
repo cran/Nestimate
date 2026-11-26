@@ -55,6 +55,8 @@
   ll_prev <- -Inf
   converged <- FALSE
   cov_beta <- NULL
+  cov_wts <- NULL
+  mstep_converged <- TRUE
 
   # Pre-compute design matrix for covariates (once)
   X_cov <- NULL
@@ -64,6 +66,8 @@
 
   log_lik <- matrix(0, N, n_comp)
 
+  # A loop on purpose: EM is a fixed-point iteration, each step starts from
+  # the posterior of the one before and stops at convergence.
   for (iter in seq_len(max_iter)) {
     # ---- M-step ----
     # Compute transition table directly in K^2 x M shape so the E-step
@@ -92,10 +96,11 @@
       pi_mix <- .colMeans(post, N, n_comp)
       log_pi <- log(pi_mix + 1e-300)
     } else {
-      sm <- .mmm_softmax_mstep_fast(post, X_cov, beta_prev = cov_beta,
-                                      n_steps = 3L)
+      sm <- .mmm_softmax_mstep(post, X_cov, wts = cov_wts)
       log_pi_mat <- sm$log_pi_mat
       cov_beta <- sm$beta
+      cov_wts <- sm$wts
+      mstep_converged <- sm$converged
       pi_mix <- .colMeans(exp(log_pi_mat), N, n_comp)
     }
 
@@ -108,7 +113,11 @@
     log_lik <- counts %*% log_P
     # Initial-state log-likelihood: each row i needs log_init[init_state[i], ].
     # init_ind %*% log_init reduces to indexed extraction.
-    log_lik <- log_lik + log_init[init_state_safe, , drop = FALSE]
+    # A sequence with no observed first state carries no initial-state term
+    # (uninformative), rather than being scored as starting in state 1.
+    init_term <- log_init[init_state_safe, , drop = FALSE]
+    init_term[!valid_init, ] <- 0
+    log_lik <- log_lik + init_term
     # Mixing
     if (is.null(cov_df)) {
       log_lik <- log_lik + rep(log_pi, each = N)
@@ -147,6 +156,8 @@
     }
     ll_prev <- ll
   }
+  # EM convergence also needs the last covariate M-step to have converged.
+  converged <- converged && mstep_converged
 
   list(
     P_all = P_all,
@@ -169,7 +180,7 @@
   N <- nrow(counts)
   if (N <= n_comp) {
     post <- matrix(0, nrow = N, ncol = n_comp)
-    for (i in seq_len(N)) post[i, ((i - 1L) %% n_comp) + 1L] <- 1
+    post[cbind(seq_len(N), ((seq_len(N) - 1L) %% n_comp) + 1L)] <- 1
     return(post)
   }
 
@@ -226,8 +237,12 @@
   entropy <- if (ent_max > 0) ent_raw / ent_max else 0
   relative_entropy <- 1 - entropy
 
-  # Classification error (proportion with max posterior < 0.5)
-  classification_error <- mean(max_post < 0.5)
+  # Classification error: the expected share of sequences misclassified by
+  # modal assignment, sum_i (1 - max_k P(k | y_i)) / N (Vermunt & Magidson,
+  # Latent GOLD 4.0 User's Guide, 2005, sec. on classification statistics).
+  # The former share with max posterior < 0.5 was 0 by construction for
+  # k = 2, where the largest posterior is always >= 0.5.
+  classification_error <- mean(1 - max_post)
 
   # ICL classification entropy (vectorized via cbind indexing)
   class_ent <- -sum(log(posterior[cbind(seq_len(N), assignments)] + 1e-300))
@@ -249,15 +264,14 @@
   sizes <- tabulate(assignments, nbins = k)
   empty <- which(sizes == 0L)
   if (length(empty) > 0L) {
-    warning(
+    warning(warningCondition(paste0(
       "MMM produced empty hard-assignment cluster",
       if (length(empty) == 1L) " " else "s ",
       paste(empty, collapse = ", "),
       ". The fitted mixture components should be treated as unstable; ",
       "try fewer clusters, more starts, a fixed seed, or stronger sequence ",
-      "signal.",
-      call. = FALSE
-    )
+      "signal."),
+      class = "nestimate_empty_cluster", call = NULL))
   }
 
   pairs <- utils::combn(seq_len(k), 2L, simplify = FALSE)
@@ -286,70 +300,36 @@
 # Covariate M-step helpers
 # ---------------------------------------------------------------------------
 
-#' Fast softmax regression M-step via Newton-Raphson
+#' Covariate M-step: multinomial logit of the posterior on the covariates
 #'
-#' Replaces nnet::multinom() inside the EM loop. Does a few Newton steps
-#' on the pre-computed design matrix. Much faster than calling multinom()
-#' at every EM iteration.
+#' The exact M-step for covariate-dependent mixing: `nnet::multinom()` fitted
+#' with the N x k posterior as soft class targets maximises
+#' sum(post * log(pi)) over the softmax coefficients (first class is the
+#' reference). Warm-started from the previous EM iteration's weights.
 #'
 #' @param post N x k posterior matrix
 #' @param X N x p design matrix (with intercept column)
-#' @param beta_prev (k-1) x p coefficient matrix from previous iteration (or NULL)
-#' @param n_steps Number of Newton-Raphson steps (default: 5)
-#' @return List with log_pi_mat (N x k) and beta ((k-1) x p)
+#' @param wts Network weights of the previous fit (`$wts`), or NULL
+#' @return List with log_pi_mat (N x k), beta ((k-1) x p, columns named by
+#'   `colnames(X)`), wts, and converged (FALSE when multinom hit `maxit`)
 #' @noRd
-.mmm_softmax_mstep_fast <- function(post, X, beta_prev = NULL, n_steps = 5L) {
-  N <- nrow(X)
-  p <- ncol(X)
-  k <- ncol(post)
-  km1 <- k - 1L
-
-  # Initialize beta
-  if (is.null(beta_prev)) {
-    beta <- matrix(0, km1, p)
+.mmm_softmax_mstep <- function(post, X, wts = NULL) {
+  # Standardised columns keep the optimiser on scale; the model is the same,
+  # so a covariate shifted by a constant changes the intercept and nothing else.
+  std <- .standardise_design(X)
+  X_std <- std$X
+  # nnet treats a supplied `Wts = NULL` as a weight vector of length 0, so
+  # the warm start is passed only when there is one.
+  fit <- if (is.null(wts)) {
+    nnet::multinom(post ~ X_std - 1, maxit = 500L, trace = FALSE)
   } else {
-    beta <- beta_prev
+    nnet::multinom(post ~ X_std - 1, Wts = wts, maxit = 500L, trace = FALSE)
   }
-
-  for (step in seq_len(n_steps)) {
-    # Compute softmax probabilities: N x k
-    eta <- X %*% t(beta)  # N x (k-1)
-    eta_full <- cbind(0, eta)  # N x k (reference class = 0)
-    eta_max <- do.call(pmax, as.data.frame(eta_full))
-    exp_eta <- exp(eta_full - eta_max)
-    pi_mat <- exp_eta / rowSums(exp_eta)
-
-    # Gradient for each non-reference class
-    residual <- post[, -1L, drop = FALSE] - pi_mat[, -1L, drop = FALSE]  # N x (k-1)
-
-    if (km1 == 1L) {
-      # k=2: logistic regression Newton step
-      grad <- crossprod(X, residual)  # p x 1
-      W <- pi_mat[, 1L] * pi_mat[, 2L]  # N-length
-      H <- crossprod(X * W, X) + diag(1e-6, p)
-      H_inv <- tryCatch(solve(H), error = function(e) NULL)
-      if (is.null(H_inv)) break # nocov
-      beta <- beta + t(H_inv %*% grad)
-    } else {
-      # General k: block Newton step
-      beta_vec <- as.numeric(t(beta))
-      grad_vec <- as.numeric(t(crossprod(X, residual)))  # km1*p
-
-      delta <- numeric(km1 * p)
-      for (m in seq_len(km1)) {
-        W <- pi_mat[, m + 1L] * (1 - pi_mat[, m + 1L])
-        H <- crossprod(X * W, X) + diag(1e-6, p)
-        H_inv <- tryCatch(solve(H), error = function(e) NULL)
-        if (is.null(H_inv)) next # nocov
-        idx <- ((m - 1L) * p + 1L):(m * p)
-        delta[idx] <- H_inv %*% grad_vec[idx]
-      }
-      beta <- matrix(beta_vec + delta, km1, p, byrow = TRUE)
-    }
-  }
-
-  log_pi_mat <- log(pi_mat + 1e-300)
-  list(log_pi_mat = log_pi_mat, beta = beta)
+  beta <- stats::coef(fit)
+  colnames(beta) <- colnames(X)
+  beta <- beta %*% std$back
+  list(log_pi_mat = log(stats::fitted(fit) + 1e-300), beta = beta,
+       wts = fit$wts, converged = fit$convergence == 0L)
 }
 
 
@@ -375,55 +355,92 @@
 # Main function
 # ---------------------------------------------------------------------------
 
-#' Fit a Mixed Markov Model
+#' Fit a mixed Markov model
 #'
-#' Discovers latent subgroups with different transition dynamics using
-#' Expectation-Maximization. Each mixture component has its own transition
-#' matrix. Sequences are probabilistically assigned to components.
+#' @description
+#' `build_mmm()` fits a mixture of first-order Markov chains to a set of
+#' sequences by expectation-maximisation: it looks for `k` subgroups whose
+#' members move between states in different ways, each with its own
+#' transition matrix and initial-state distribution. Every sequence gets a
+#' posterior probability of belonging to each subgroup and is assigned to the
+#' most probable one. Covariates can shape the mixing proportions during
+#' estimation or be related to the subgroups afterwards (see
+#' `covariate_effect`).
 #'
-#' @param data A data.frame (wide format), \code{netobject},
-#'   \code{cograph_network}, or \code{tna} model. For tna and
-#'   cograph_network objects the stored (integer-encoded) data is
-#'   extracted and decoded to state labels.
-#' @param k Integer. Whole finite number of mixture components, >= 2.
-#'   Default: 2.
-#' @param n_starts Integer. Positive whole finite number of random restarts.
-#'   Default: 50.
-#' @param max_iter Integer. Positive whole finite maximum EM iterations per
-#'   start. Default: 200.
-#' @param tol Numeric. Finite positive convergence tolerance. Default: 1e-6.
-#' @param smooth Numeric. Finite non-negative Laplace smoothing constant.
-#'   Default: 0.01.
-#' @param seed Integer or NULL. Random seed.
-#' @param covariates Optional. Covariates integrated into the EM algorithm
-#'   to model covariate-dependent mixing proportions. Accepts a string,
-#'   character vector, formula, or data.frame (same forms as
-#'   \code{\link{build_clusters}}). For \code{netobject} or
-#'   \code{cograph_network} input, names are resolved against
-#'   \code{$metadata} first, so a typical call is
-#'   \code{build_mmm(net, k = 3, covariates = "session_label")}.
-#'   Unlike the post-hoc analysis in \code{build_clusters()}, these
-#'   covariates directly influence cluster membership during EM
-#'   estimation (see \code{covariate_effect}).
-#' @param covariate_effect How \code{covariates} enter the model.
-#'   \code{"em"} (default) folds them into the EM as covariate-dependent
-#'   mixing proportions, so they shape the cluster fit itself (and rows
-#'   with missing covariates are dropped before fitting). \code{"posthoc"}
-#'   fits a plain mixture on every sequence and uses the covariates only
-#'   for the after-fit multinomial logit, so covariate values --- and
-#'   their missingness --- never change which clusters are found. Ignored
-#'   when \code{covariates} is \code{NULL}.
-#' @param estimator Multinomial fitter for the post-hoc covariate
-#'   analysis (does not affect EM): \code{"auto"} (default) inspects the
-#'   cluster x covariate cross-tab and falls back to \code{"firth"} only
-#'   when any cell has fewer than 5 observations (separation risk),
-#'   otherwise the much faster \code{"multinom"}; \code{"firth"} forces
-#'   Firth's penalised likelihood via \code{brglm2::brmultinom} (finite
-#'   under separation); \code{"multinom"} forces \code{nnet::multinom}
-#'   (warns about separation risk); \code{"chisq"} runs descriptive
-#'   tests (no logit). See \code{\link{build_clusters}} for full details.
+#' EM finds a local maximum, so the fit is started `n_starts` times (one
+#' start from k-means on the transition counts, the rest random), each is
+#' screened with a short EM run, the most promising are continued for up to
+#' `max_iter` iterations, and the one with the highest log-likelihood is
+#' kept. `print()` reports whether it converged within
+#' `max_iter`; a fit that did not is not a result. The information criteria
+#' (BIC, AIC, ICL) compare fits with different `k` -- [compare_mmm()] fits a
+#' range of them -- while average posterior probability (AvePP), entropy and
+#' classification error describe how cleanly the sequences separate within
+#' one fit. None of them picks `k` alone: also check that the subgroups'
+#' transition matrices differ in ways that can be interpreted, and that
+#' each subgroup holds enough sequences to estimate its matrix.
 #'
-#' @return An object of class \code{net_mmm} with components:
+#' @param data The sequences: a data frame with one row per sequence and one
+#'   column per position, a `netobject` or bare `cograph_network` built from
+#'   sequences, or a `tna` model (whose stored states are decoded to their
+#'   labels). Columns take the same roles as in [build_network()]: an id or a
+#'   covariate is not a position, and the columns set aside are named in a
+#'   message and kept as metadata. Association networks (`cor`, `pcor`,
+#'   `glasso`, `ising`, `mgm`) hold variables, not sequences, and raise an
+#'   error of class `nestimate_bad_input`, as do other fitted objects (an
+#'   `mcml`, a `group_tna`, a `netobject_group`).
+#' @param k The number of subgroups (mixture components), a whole number of
+#'   at least 2. Default `2`.
+#' @param n_starts How many starting configurations to try, a positive whole
+#'   number. More starts make it likelier that the best local maximum is
+#'   found. Default `50`. On Unix the starts are screened in parallel on at
+#'   most `getOption("mc.cores", 2L)` cores; the fit does not depend on the
+#'   number of cores. A start whose EM stops with an error is left out with
+#'   a warning of class `nestimate_mmm_start_failed` that counts them; when
+#'   every start fails the error has class `nestimate_mmm_failed`.
+#' @param max_iter The most EM iterations a start may run, a positive whole
+#'   number. Default `200`.
+#' @param tol The convergence tolerance: EM stops when the log-likelihood
+#'   changes by less than this between iterations (with `covariate_effect =
+#'   "em"`, also when its relative change does). A finite positive number;
+#'   default `1e-6`.
+#' @param smooth A pseudo-count added to every transition count before the
+#'   matrices are estimated, so a transition unseen in a subgroup gets a small
+#'   probability instead of zero. A finite non-negative number; default
+#'   `0.01`.
+#' @param seed An integer that makes the random starts reproducible.
+#'   Default `NULL`. The session's own random stream is left as it was.
+#' @param covariates Variables describing each sequence (such as a course or
+#'   a grade), given as a column name, a character vector of names, a
+#'   one-sided formula or a data frame, as in [build_clusters()]. For a
+#'   `netobject`, names are looked up in its metadata first, so a typical call
+#'   is `build_mmm(net, k = 3, covariates = "session_label")`. How they enter
+#'   the model is set by `covariate_effect`. Default `NULL`.
+#' @param covariate_effect How `covariates` enter the model. `"em"`
+#'   (default) makes the mixing proportions depend on them during EM, so they
+#'   shape the subgroups found and add `(k - 1) * p` parameters for `p`
+#'   covariate columns; rows with a missing covariate are dropped first, with
+#'   a warning. `"posthoc"` fits a plain mixture on every sequence and relates
+#'   the covariates to the subgroups only afterwards, with a multinomial logit,
+#'   so neither their values nor their missingness change the subgroups.
+#'   Ignored without `covariates`.
+#' @param estimator How the after-fit multinomial logit is estimated; it never
+#'   affects the EM. `"auto"` (default) uses Firth's penalised likelihood
+#'   (`brglm2::brmultinom()`, finite under separation) when a cell of the
+#'   subgroup-by-covariate table has fewer than 5 sequences, and
+#'   `nnet::multinom()` otherwise. `"firth"` and `"multinom"` force one of
+#'   them (`"multinom"` warns about separation risk), and `"chisq"` runs
+#'   descriptive tests instead of a logit. [build_clusters()] has the details.
+#'   Ignored without `covariates`.
+#'
+#' @return A `net_mmm` object. `print()` shows the fit statistics,
+#'   classification quality and subgroup sizes; [summary()] adds each
+#'   subgroup's transition matrix and returns one row per subgroup (mixing
+#'   proportion, sequences assigned, mean posterior, AvePP); `plot()` draws
+#'   the posterior probabilities or the covariate effects;
+#'   [build_network()] turns the fit into one network per subgroup (a
+#'   `netobject_group`); [cluster_diagnostics()] and [session_ids()] give the
+#'   classification and each sequence's subgroup. The object's fields:
 #'   \describe{
 #'     \item{data}{The full N-row sequence frame used for estimation.}
 #'     \item{models}{List of \code{netobject}s, one per component. Each
@@ -450,8 +467,13 @@
 #'     \item{covariates}{The post-hoc covariate analysis (list), or NULL
 #'       when \code{covariates = NULL}.}
 #'     \item{network_method, build_args, htna_partition}{Provenance kept
-#'       from \code{netobject} / HTNA input so per-cluster networks can be
-#'       rebuilt the same way; NULL otherwise.}
+#'       from \code{netobject} / HTNA input so per-cluster networks are of
+#'       the same type; NULL otherwise.}
+#'     \item{network_settings}{For \code{netobject} input, the network's
+#'       \code{threshold} and \code{scaling} when they are not the defaults
+#'       and its estimator settings in \code{params}, which
+#'       \code{build_network(x, inherit = TRUE)} uses; NULL when there are
+#'       none.}
 #'     \item{metadata}{The \code{netobject}'s per-sequence metadata, one row
 #'       per fitted sequence in the row order of \code{posterior}, so
 #'       \code{\link{session_ids}} can name each sequence; NULL for other
@@ -474,21 +496,27 @@
 #' }
 #'
 #' @section Initial states:
-#' The first sequence column has special status: it is read directly as
-#' the per-sequence initial state (\code{init_state[i] <-
-#' match(raw_data[i, state_cols[1L]], states)}). The function does
-#' \strong{not} scan forward to the first non-missing position, and it
-#' does not apply any \code{na_syms}-style symbol conversion (unlike
-#' \code{\link{build_clusters}}). The state vocabulary is built from the
-#' unique non-\code{NA} values across all columns, so if your data uses
-#' a sentinel character such as \code{"*"} or \code{"\%"} for missing
-#' cells, that sentinel becomes a real state and the first column reads
-#' it as a valid initial state. If you want padded leading missings to
-#' be treated as missing, recode them to \code{NA} before calling
-#' \code{build_mmm()} (then \code{match()} returns \code{NA}, which the
-#' EM treats as an uninformative initial distribution), or left-trim the
-#' leading missings so each sequence's first column carries an observed
-#' state.
+#' Each sequence's initial state is the value in its first position column,
+#' read as it is: the function does not look ahead to the first observed
+#' state, and it does not convert missing-value symbols as [build_clusters()]
+#' does. The states are the distinct non-missing values of all position
+#' columns, so a placeholder such as `"*"` or `"%"` for an empty cell becomes
+#' a state, and a sequence starting with it starts in that state. Recode such
+#' placeholders to `NA` first: a missing first position gives the sequence
+#' no initial state, which leaves its subgroup to the transitions alone. Or
+#' trim leading empty cells so every first position holds an observed state.
+#'
+#' A one-hot network is different: its units are windows of codes, not
+#' positions, so its initial state is the one code active in the first
+#' window, and none when that window holds several codes or none.
+#'
+#' @references
+#' Helske, S., & Helske, J. (2019). Mixture hidden Markov models for
+#' sequence data: The seqHMM package in R. \emph{Journal of Statistical
+#' Software}, 88(3), 1--32. \doi{10.18637/jss.v088.i03}
+#'
+#' Vermunt, J. K., & Magidson, J. (2005). \emph{Latent GOLD 4.0 User's
+#' Guide}. Statistical Innovations.
 #'
 #' @seealso \code{\link{compare_mmm}}, \code{\link{build_network}}
 #'
@@ -506,7 +534,7 @@ build_mmm <- function(data,
 
   estimator <- match.arg(estimator)
   covariate_effect <- match.arg(covariate_effect)
-  stopifnot(
+  .assert(
     "'k' must be a single numeric value" = is.numeric(k) && length(k) == 1L,
     "'n_starts' must be a single numeric value" =
       is.numeric(n_starts) && length(n_starts) == 1L,
@@ -518,23 +546,26 @@ build_mmm <- function(data,
       is.numeric(smooth) && length(smooth) == 1L
   )
   if (!is.finite(k) || k != floor(k) || k < 2L) {
-    stop("'k' must be a whole finite number >= 2.", call. = FALSE)
+    stop(errorCondition("'k' must be a whole finite number >= 2.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   if (!is.finite(n_starts) || n_starts != floor(n_starts) ||
       n_starts < 1L) {
-    stop("'n_starts' must be a positive whole finite number.",
-         call. = FALSE)
+    stop(errorCondition("'n_starts' must be a positive whole finite number.",
+         class = "nestimate_bad_input", call = NULL))
   }
   if (!is.finite(max_iter) || max_iter != floor(max_iter) ||
       max_iter < 1L) {
-    stop("'max_iter' must be a positive whole finite number.",
-         call. = FALSE)
+    stop(errorCondition("'max_iter' must be a positive whole finite number.",
+         class = "nestimate_bad_input", call = NULL))
   }
   if (!is.finite(tol) || tol <= 0) {
-    stop("'tol' must be a finite positive number.", call. = FALSE)
+    stop(errorCondition("'tol' must be a finite positive number.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   if (!is.finite(smooth) || smooth < 0) {
-    stop("'smooth' must be a finite non-negative number.", call. = FALSE)
+    stop(errorCondition("'smooth' must be a finite non-negative number.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   k <- as.integer(k)
   n_starts <- as.integer(n_starts)
@@ -544,26 +575,87 @@ build_mmm <- function(data,
   htna_partition <- .capture_htna_partition(data)
   network_method <- NULL
   build_args     <- NULL
+  network_settings <- NULL
   metadata       <- NULL
   if (inherits(data, "tna") || inherits(data, "ftna")) {
     raw_data <- data$data
     states <- data$labels
     if (is.null(raw_data)) {
-      stop("tna model does not contain $data. ", # nocov start
-           "Rebuild with tna::tna(data) where data is kept.", call. = FALSE) # nocov end
+      stop(errorCondition(
+        paste0(
+          "tna model does not contain $data. ",
+          "Rebuild with tna::tna(data) where data is kept."),
+        class = "nestimate_bad_input", call = NULL)) # nocov end
+    }
+    # A windowed model (tna::import_onehot(), windowed sequences) counts within
+    # windows whose layout its decoded data does not carry; fitted as plain
+    # positions it would count across slots that are never adjacent.
+    if (isTRUE(attr(data, "params")$windowed)) {
+      stop(errorCondition(paste(
+        "build_mmm(): this tna model is windowed, and its windows cannot be",
+        "replayed. Build the network with build_network(format = \"onehot\",",
+        "actor = ) or pass the sequences."),
+        class = "nestimate_bad_input", call = NULL))
     }
     raw_data <- .mmm_decode_int_data(raw_data, states)
-  } else if (inherits(data, "cograph_network") && !inherits(data, "netobject")) {
-    # Pure cograph_network (from cograph package): coerce to decode integer data
-    data <- .as_netobject(data)
-    raw_data <- data$data
-    states <- data$nodes$label
-  } else if (inherits(data, "netobject")) {
-    network_method <- data$method
-    build_args     <- data$build_args
+  } else if (inherits(data, "netobject_group")) {
+    stop(errorCondition(paste(
+      "build_mmm(): a netobject_group holds several networks, not one set of",
+      "sequences. Fit each network, or pass the sequences of all groups."),
+      class = "nestimate_bad_input", call = NULL))
+  } else if (inherits(data, c("netobject", "cograph_network"))) {
+    # A bare cograph_network is coerced first, so it meets the same refusals
+    # and the same one-hot unit rule as a netobject. Its declared method (a
+    # bare network keeps $method) rebuilds the clusters and decides the
+    # association refusal; an inferred one is not a declaration.
+    bare <- !inherits(data, "netobject")
+    declared_method <- data$method %||% data$meta$tna$method
+    if (bare && is.null(data$method) && identical(data$meta$source, "tna") &&
+        is.null(.tna_conversion_counts(data))) {
+      # cograph's conversion of a tna model keeps neither its type nor its
+      # windows; its positions are read only when they reproduce its weights
+      stop(errorCondition(paste(
+        "build_mmm(): this network was converted from a tna model, and its",
+        "sequences do not reproduce its weights (windows, scaling or other",
+        "settings were lost). Pass the tna model itself or the sequences."),
+        class = "nestimate_bad_input", call = NULL))
+    }
+    .mmm_refuse_association(list(method = declared_method))
+    if (bare) data <- .as_netobject(data)
+    .mmm_refuse_association(data)
+    .refuse_edgelist_network(data)
+    network_method <- if (bare) declared_method else data$method
+    build_args     <- if (bare) NULL else data$build_args
+    # its threshold, scaling and estimator settings, which a rebuild uses
+    # only with `inherit = TRUE`
+    network_settings <- if (bare) NULL else .network_settings(data)
     metadata       <- data$metadata
     raw_data <- data$data
     states <- data$nodes$label
+    # The rows of a one-hot network are time points, not sequences.
+    if (.is_onehot_params(data$params)) {
+      raw_data <- .onehot_unit_sequences(data)
+      # settings that read the 0/1 codes are dropped; the rest (a
+      # co-occurrence network's `type`) make its type
+      build_args <- .onehot_rebuild_args(data)
+      metadata <- NULL
+      # its units are windowed state sequences now, which the wtna methods
+      # (they read 0/1 codes) cannot rebuild; their counting methods can
+      if (!is.null(network_method)) {
+        network_method <- .resampling_method(network_method, data$params)
+      }
+    }
+  } else if (is.object(data) && is.list(data) && !is.data.frame(data)) {
+    # An mcml, a group_tna or another fitted object is not one set of
+    # sequences; as.data.frame() of it failed with an unclassed error.
+    stop(errorCondition(paste0(
+      "build_mmm(): unsupported input of class ",
+      paste(class(data), collapse = ", "), ". Expected a data frame, matrix, ",
+      "netobject, tna model or cograph_network",
+      if (inherits(data, "group_tna")) {
+        "; fit each group's model, or pass the sequences of all groups"
+      }, "."),
+      class = "nestimate_bad_input", call = NULL))
   } else {
     raw_data <- as.data.frame(data)
     state_cols <- .select_state_cols(raw_data, id = NULL, cols = NULL)
@@ -573,7 +665,7 @@ build_mmm <- function(data,
   }
 
   n_states <- length(states)
-  stopifnot("Need at least 2 states" = n_states >= 2L)
+  .assert("Need at least 2 states" = n_states >= 2L)
 
   # ---- Resolve covariates ----
   cov_df <- NULL
@@ -586,20 +678,41 @@ build_mmm <- function(data,
   if (!is.null(cov_df) && is.data.frame(raw_data)) {
     cov_col_names <- names(cov_df)
     keep <- setdiff(names(raw_data), cov_col_names)
-    if (length(keep) > 0L) raw_data <- raw_data[, keep, drop = FALSE]
+    if (length(keep) > 0L) {
+      raw_data <- .keep_window_attrs(raw_data[, keep, drop = FALSE], raw_data)
+    }
     # Re-extract states after removing covariate columns
     state_cols_clean <- .select_state_cols(raw_data, id = NULL, cols = NULL)
     mat <- as.matrix(raw_data[, state_cols_clean, drop = FALSE])
     states <- sort(unique(as.vector(mat)))
     states <- states[!is.na(states)]
     n_states <- length(states)
-    stopifnot("Need at least 2 states" = n_states >= 2L)
+    .assert("Need at least 2 states" = n_states >= 2L)
+  }
+
+  # Same roles as build_network(): an id or a covariate is not a position.
+  if (is.data.frame(data)) {
+    roles <- .split_sequence_columns(raw_data, "build_mmm")
+    if (!is.null(roles$metadata)) {
+      raw_data <- roles$sequences
+      metadata <- roles$metadata
+      states <- sort(unique(as.vector(as.matrix(raw_data))))
+      n_states <- length(states)
+      .assert("Need at least 2 states" = n_states >= 2L)
+    }
   }
 
   # ---- Precompute per-sequence transition counts ----
-  counts <- .precompute_per_sequence_wide(
-    raw_data, method = "relative", cols = NULL, id_col = NULL, states = states
-  )
+  # Windowed rows (one-hot units, sequence windows) count within their windows,
+  # as the network they came from does.
+  counts <- if (isTRUE(attr(raw_data, "windowed"))) {
+    .precompute_per_sequence_windowed(raw_data, method = "relative",
+                                      params = list(), states = states)
+  } else {
+    .precompute_per_sequence_wide(
+      raw_data, method = "relative", cols = NULL, id_col = NULL, states = states
+    )
+  }
   N <- nrow(counts)
   K2 <- n_states * n_states
 
@@ -610,6 +723,19 @@ build_mmm <- function(data,
   # uninformative initial distribution.
   state_cols <- .select_state_cols(raw_data, id = NULL, cols = NULL)
   first_col <- as.character(raw_data[[state_cols[1L]]])
+  if (isTRUE(attr(raw_data, "windowed")) && !is.null(attr(raw_data, "codes"))) {
+    # A one-hot window's slots are codes, not positions: the first state is
+    # the one state observed in the first window, none when it holds several.
+    width <- as.integer(attr(raw_data, "window_size") %||% 2L) *
+      as.integer(attr(raw_data, "window_span") %||% 1L)
+    first <- as.matrix(raw_data[, state_cols[seq_len(min(width,
+                                                         length(state_cols)))],
+                                drop = FALSE])
+    first_col <- apply(first, 1L, \(row) {
+      seen <- unique(row[!is.na(row)])
+      if (length(seen) == 1L) as.character(seen) else NA_character_
+    })
+  }
   init_state <- match(first_col, states)
 
   # Handle covariate NAs: subset counts, init_state, cov_df. Done only in
@@ -639,10 +765,10 @@ build_mmm <- function(data,
   # cov_df remains the full set handed to the post-hoc covariate analysis.
   em_cov_df <- if (covariate_effect == "em") cov_df else NULL
 
-  stopifnot("Need more sequences than components" = N > k)
+  .assert("Need more sequences than components" = N > k)
 
   # ---- Run EM with screen-then-refine strategy ----
-  if (!is.null(seed)) set.seed(seed)
+  if (!is.null(seed)) .local_seed(seed)
 
   # Pre-compute from-state indicator (shared across all EM runs)
   from_idx <- rep(seq_len(n_states), each = n_states)
@@ -654,42 +780,81 @@ build_mmm <- function(data,
   n_refine <- max(3L, n_starts %/% 10L)
 
   # Collect all initializations (before forking for seed control)
-  inits <- vector("list", n_starts)
-  inits[[1L]] <- .mmm_init_kmeans(counts, k)
-  for (s in seq_len(n_starts - 1L)) {
-    inits[[s + 1L]] <- matrix(runif(N * k), nrow = N, ncol = k)
-    inits[[s + 1L]] <- inits[[s + 1L]] / rowSums(inits[[s + 1L]])
-  }
+  # k-means first, then the random starts in order: the draws follow the
+  # same random stream as before.
+  init_kmeans <- .mmm_init_kmeans(counts, k)
+  init_random <- lapply(seq_len(n_starts - 1L), function(s) {
+    post <- matrix(runif(N * k), nrow = N, ncol = k)
+    post / rowSums(post)
+  })
+  inits <- c(list(init_kmeans), init_random)
 
-  # Screen: short EM runs (parallel on Unix)
+  # Screen: short EM runs, in parallel on Unix on at most
+  # getOption("mc.cores", 2L) cores (mclapply()'s own default). The starts are
+  # drawn above, before forking, and each EM run is deterministic, so the
+  # number of cores does not change the fit.
   n_cores <- 1L
   if (.Platform$OS.type == "unix" && n_starts > 1L) {
     detected <- parallel::detectCores(logical = FALSE)
-    n_cores <- min(if (is.finite(detected)) detected else 1L, n_starts)
+    allowed <- getOption("mc.cores", 2L)
+    n_cores <- min(if (is.finite(detected)) detected else 1L, n_starts,
+                   if (is.numeric(allowed) && length(allowed) == 1L &&
+                       allowed >= 1) as.integer(allowed) else 1L)
     if (isTRUE(as.logical(Sys.getenv("_R_CHECK_LIMIT_CORES_", "FALSE")))) { # nocov start
       n_cores <- 1L
     } # nocov end
   }
 
+  # Screen phase: no covariates (fast), just find good transition inits. A
+  # start whose EM stops with an error is caught here, inside the worker, so
+  # the same starts are left out on one core and on several (an error that
+  # reached mclapply() would also take the other starts of its fork with it).
   .run_screen <- function(init) {
-    # Screen phase: no covariates (fast), just find good transition inits
-    .mmm_em(counts, init_state, k, screen_iter, tol, smooth, n_states,
-            init_posterior = init, from_ind = from_ind, cov_df = NULL)
+    tryCatch(
+      .mmm_em(counts, init_state, k, screen_iter, tol, smooth, n_states,
+              init_posterior = init, from_ind = from_ind, cov_df = NULL),
+      error = function(e) {
+        structure(list(message = conditionMessage(e)),
+                  class = "nestimate_mmm_start_error")
+      }
+    )
   }
 
   if (n_cores > 1L) {
     screen_results <- parallel::mclapply(inits, .run_screen,
                                           mc.cores = n_cores)
+    # a start whose fork died (NULL, or a "try-error" from the fork itself)
+    # is run again in this process, as on one core
+    lost <- vapply(screen_results, function(r) {
+      is.null(r) || inherits(r, "try-error")
+    }, logical(1))
+    screen_results[lost] <- lapply(inits[lost], .run_screen)
   } else {
     screen_results <- lapply(inits, .run_screen)
   }
 
-  # Handle failed parallel runs
+  # The starts that stopped with an error are left out, and counted
+  failed <- vapply(screen_results, inherits, logical(1),
+                   what = "nestimate_mmm_start_error")
+  if (any(failed)) {
+    first_error <- screen_results[[which(failed)[1L]]]$message
+    if (all(failed)) {
+      stop(errorCondition(sprintf(
+        "build_mmm(): every one of the %d starts of the EM failed. First error: %s",
+        length(failed), first_error),
+        class = "nestimate_mmm_failed", call = NULL))
+    }
+    warning(warningCondition(sprintf(
+      "build_mmm(): %d of the %d starts of the EM failed and were left out. First error: %s",
+      sum(failed), length(failed), first_error),
+      class = "nestimate_mmm_start_failed", call = NULL))
+    screen_results[failed] <- list(NULL)
+  }
   screen_lls <- vapply(screen_results, function(r) {
-    if (is.null(r)) -Inf else r$ll # nocov
+    if (is.null(r)) -Inf else r$ll
   }, numeric(1))
   screen_conv <- vapply(screen_results, function(r) {
-    if (is.null(r)) FALSE else r$converged # nocov
+    if (is.null(r)) FALSE else r$converged
   }, logical(1))
 
   # Refine: top candidates + any that converged early
@@ -698,6 +863,8 @@ build_mmm <- function(data,
   refine_idx <- unique(c(top_idx, conv_idx))
 
   best <- list(ll = -Inf)
+  # A loop on purpose: it keeps one running best fit instead of holding every
+  # refined EM result (posterior and K^2 x M tables) in memory at once.
   for (idx in refine_idx) {
     if (is.null(screen_results[[idx]])) next
     # Always refine when covariates present (screen ran without them)
@@ -720,8 +887,9 @@ build_mmm <- function(data,
     if (!is.null(run)) best <- run
   }
   if (is.null(best$P_all)) {
-    stop("EM algorithm failed to produce a valid result in all starting configurations.",
-         call. = FALSE)
+    stop(errorCondition(
+      "EM algorithm failed to produce a valid result in all starting configurations.",
+      class = "nestimate_em_failed", call = NULL))
   }
 
   # ---- Assignments ----
@@ -774,7 +942,12 @@ build_mmm <- function(data,
   # ---- Information criteria ----
   n_params <- k * n_states * (n_states - 1L) +
               k * (n_states - 1L) +
-              if (is.null(em_cov_df)) (k - 1L) else (k - 1L) * (ncol(em_cov_df) + 1L)
+              # mixing: one free logit per non-reference class and
+              # estimable design column, (k - 1) x rank(X) as
+              # nnet::multinom() counts them (a 4-level factor is 3
+              # columns; an unused level or a collinear column adds none)
+              if (is.null(em_cov_df)) (k - 1L) else
+                (k - 1L) * qr(stats::model.matrix(~ ., data = em_cov_df))$rank
   BIC_val <- -2 * best$ll + n_params * log(N)
   AIC_val <- -2 * best$ll + 2 * n_params
   ICL_val <- BIC_val + 2 * quality$class_entropy
@@ -811,35 +984,81 @@ build_mmm <- function(data,
     states = states,
     n_sequences = N,
     covariates = cov_result,
+    covariate_effect = if (is.null(cov_result)) NULL else covariate_effect,
     network_method = network_method,
     build_args     = build_args,
+    network_settings = network_settings,
     metadata       = metadata,
     htna_partition = htna_partition
-  ), class = "net_mmm")
+  ), class = "net_mmm") |>
+    # the colours of the clustered network follow its clusters and the
+    # chain of each cluster
+    .carry_state_colors(data) |>
+    .carry_to_models(data)
+}
+
+.carry_to_models <- function(fit, data) {
+  members <- vapply(fit$models, inherits, logical(1L), "netobject")
+  fit$models[members] <- lapply(fit$models[members], .carry_state_colors,
+                                from = data)
+  fit
 }
 
 # ---------------------------------------------------------------------------
 # Compare multiple k values
 # ---------------------------------------------------------------------------
 
-#' Compare MMM fits across different k
+#' Compare mixed Markov models across numbers of subgroups
 #'
-#' @param data Data frame, netobject, or tna model.
-#' @param k Integer vector of component counts. Values must be whole finite
-#'   numbers >= 2. Default: 2:5.
-#' @param return_fits Logical. When \code{TRUE} the fitted models are
-#'   retained on the result via \code{attr(result, "fits")} (a list of
-#'   \code{net_mmm} objects, named by \code{k}), so the user can pick
-#'   the chosen model without re-running the EM. Default \code{FALSE}
-#'   keeps the historical lightweight return shape -- only the comparison
-#'   table is allocated.
-#' @param ... Arguments passed to \code{\link{build_mmm}}.
-#' In \code{plot.mmm_compare()}, \code{print.mmm_compare()} and \code{summary.mmm_compare()}: Unsupported. Supplying unused arguments raises an error.
-#' @return A \code{mmm_compare} data frame, one row per requested \code{k},
-#'   with columns \code{k}, \code{log_likelihood}, \code{AIC}, \code{BIC},
-#'   \code{ICL}, \code{AvePP}, \code{Entropy} and \code{converged}. When
-#'   \code{return_fits = TRUE}, the fitted \code{net_mmm} models are
-#'   attached as \code{attr(result, "fits")}.
+#' @description
+#' `compare_mmm()` fits a mixed Markov model with [build_mmm()] for each
+#' number of subgroups in `k` and returns one row per fit with its
+#' log-likelihood, information criteria (AIC, BIC, ICL), overall average
+#' posterior probability (AvePP), entropy and convergence. Every fit uses
+#' the same data and the same [build_mmm()] settings.
+#'
+#' Lower AIC, BIC and ICL indicate more support relative to the other fits.
+#' ICL adds a penalty for uncertain classification to BIC, so it favours
+#' subgroups that separate cleanly (Biernacki, Celeux & Govaert, 2000);
+#' AvePP and entropy describe that separation within each fit. The criteria
+#' do not settle `k` on their own: check that every fit converged, that the
+#' subgroups' transition matrices of the chosen fit differ in interpretable
+#' ways (`summary()` of that fit prints them), and, when the criteria keep
+#' falling at the largest `k`, extend the range.
+#'
+#' @param data The sequences, in any form [build_mmm()] accepts: a wide data
+#'   frame, a `netobject` or `cograph_network` built from sequences, or a
+#'   `tna` model.
+#' @param k The numbers of subgroups to fit, a non-empty vector of whole
+#'   numbers of at least 2; one model is fitted per value. Default `2:5`.
+#' @param return_fits Whether to keep the fitted models. With `TRUE`, the
+#'   `net_mmm` fits are attached to the result as its `"fits"` attribute, a
+#'   list named by `k`, so the chosen model needs no second run of the EM.
+#'   Default `FALSE`, which returns only the comparison table.
+#' @inheritParams build_mmm
+#' @param seed A seed for reproducible starts, applied afresh to each fit
+#'   (every `k` starts from the same random state). Default `NULL`.
+#' @param ... For the `print()`, `summary()` and `plot()` methods: not used;
+#'   any extra argument raises an error.
+#' @return An `mmm_compare` object, a data frame with one row per value of
+#'   `k`. `print()` shows the table with a `best`
+#'   column marking the lowest BIC (`"<-- BIC"`) and, when it falls on a
+#'   different row, the lowest ICL (`"<-- ICL"`), and returns that marked
+#'   table invisibly. `summary()` returns the same table as a plain data
+#'   frame with a `best` column holding `"BIC"`, `"ICL"` or `""`; when one
+#'   row has both minima it is marked `"BIC"` only. `plot()` draws BIC, AIC
+#'   and ICL against `k`, and returns the `ggplot` invisibly after printing
+#'   it. The table's columns are `k`, `log_likelihood`, `AIC`, `BIC`,
+#'   `ICL`, `AvePP`, `Entropy` and `converged`; `return_fits = TRUE` adds the
+#'   `"fits"` attribute.
+#'
+#' @references
+#' Biernacki, C., Celeux, G., & Govaert, G. (2000). Assessing a mixture
+#' model for clustering with the integrated completed likelihood.
+#' \emph{IEEE Transactions on Pattern Analysis and Machine Intelligence},
+#' 22(7), 719--725. \doi{10.1109/34.865189}
+#'
+#' @seealso [build_mmm()], [cluster_mmm()]
 #'
 #' @examples
 #' seqs <- data.frame(V1 = sample(c("A","B","C"), 30, TRUE),
@@ -861,18 +1080,30 @@ build_mmm <- function(data,
 #' }
 #'
 #' @export
-compare_mmm <- function(data, k = 2:5, return_fits = FALSE, ...) {
+compare_mmm <- function(data, k = 2:5, return_fits = FALSE, n_starts = 50L,
+                        max_iter = 200L, tol = 1e-6, smooth = 0.01,
+                        seed = NULL, covariates = NULL,
+                        covariate_effect = c("em", "posthoc"),
+                        estimator = c("auto", "firth", "multinom", "chisq")) {
+  covariate_effect <- match.arg(covariate_effect)
+  estimator <- match.arg(estimator)
   if (!is.logical(return_fits) || length(return_fits) != 1L ||
       is.na(return_fits)) {
-    stop("'return_fits' must be TRUE or FALSE.", call. = FALSE)
+    stop(errorCondition("'return_fits' must be TRUE or FALSE.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   if (!is.numeric(k) || !length(k) || any(!is.finite(k)) ||
       any(k != floor(k)) || any(k < 2L)) {
-    stop("'k' must be a non-empty vector of whole finite numbers >= 2.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'k' must be a non-empty vector of whole finite numbers >= 2.",
+      class = "nestimate_bad_input", call = NULL))
   }
   k <- as.integer(k)
-  fits <- lapply(k, function(m) build_mmm(data, k = m, ...))
+  fits <- lapply(k, function(m) {
+    build_mmm(data, k = m, n_starts = n_starts, max_iter = max_iter,
+              tol = tol, smooth = smooth, seed = seed, covariates = covariates,
+              covariate_effect = covariate_effect, estimator = estimator)
+  })
   rows <- lapply(seq_along(k), function(i) {
     fit <- fits[[i]]
     data.frame(
@@ -902,16 +1133,34 @@ compare_mmm <- function(data, k = 2:5, return_fits = FALSE, ...) {
 # ---------------------------------------------------------------------------
 
 #' @rdname build_mmm
-#' @param x For the \code{print()} and \code{plot()} methods: an object of class \code{net_mmm} or \code{net_mmm_clustering}.
-#' @param digits In \code{print.net_mmm()}: Integer. Decimal places for floating-point statistics. Default \code{3}. Non-breaking: \code{print(x)} keeps the same alignment as before. In \code{print.net_mmm_clustering()}: Integer. Decimal places for floating-point statistics. Default \code{3}.
-#' @param ... In \code{plot.net_mmm()}, \code{plot.net_mmm_clustering()}, \code{print.net_mmm()}, \code{print.net_mmm_clustering()} and \code{summary.net_mmm()}: Unsupported. Supplying unused arguments raises an error.
-#' @param object For the \code{summary()} method: an object of class \code{net_mmm}.
-#' @param type In \code{plot.net_mmm()}: Character. Plot type: \code{"posterior"} (default) or \code{"covariates"}. In \code{plot.net_mmm_clustering()}: Character. One of \code{"posterior"} (default; histogram of max posterior probability per sequence, coloured by cluster), \code{"covariates"} or its alias \code{"predictors"} (covariate forest plot when \code{cluster_mmm()} was run with \code{covariates}).
-#' @param combined In \code{plot.net_mmm()}: Logical. For \code{type = "covariates"} only: when \code{TRUE} (default), covariate forest panels are combined into a single faceted plot; when \code{FALSE}, a list of separate ggplots is returned. In \code{plot.net_mmm_clustering()}: Logical. For \code{type} in \code{"covariates"} or \code{"predictors"} only: when \code{TRUE} (default), forest panels are combined into a single faceted plot; when \code{FALSE}, a list of separate ggplots is returned.
-#' @return In \code{print.net_mmm()} and \code{print.net_mmm_clustering()}: The input object, invisibly.
-#' @return In \code{summary.net_mmm()}: A per-component summary \code{data.frame}. The class and visibility depend on whether the model was fitted with covariates: \describe{ \item{No covariates}{A plain \code{data.frame} with one row per component and columns \code{component}, \code{prior}, \code{n_assigned}, \code{mean_posterior}, \code{avepp}, returned \emph{visibly} (so it auto-prints after the printed summary block).} \item{With covariates}{A \code{tidy_covariates}/\code{data.frame} (the tidied covariate table, with the per-component stats attached), returned \emph{invisibly}.} } In both cases the printed summary (model fit, per-cluster transition matrices, optional covariate profiles) is emitted as a side effect.
-#' @return In \code{plot.net_mmm()}: A \code{ggplot} object, invisibly; for \code{type = "covariates"} with \code{combined = FALSE}, a list of \code{ggplot} objects named by cluster (invisibly).
-#' @return In \code{plot.net_mmm_clustering()}: A \code{ggplot} object, invisibly; for \code{type = "covariates"} / \code{"predictors"} with \code{combined = FALSE}, a list of \code{ggplot} objects named by cluster (invisibly).
+#' @param x For the \code{print()} and \code{plot()} methods: a
+#'   \code{net_mmm} fit, or the \code{net_mmm_clustering} attribute of the
+#'   \code{netobject_group} built from one.
+#' @param digits For the \code{print()} methods: decimal places of the
+#'   statistics. Default \code{3}.
+#' @param ... For the \code{print()}, \code{summary()} and \code{plot()}
+#'   methods: not used; any extra argument raises an error.
+#' @param object For the \code{summary()} method: a \code{net_mmm} fit.
+#' @param type For the \code{plot()} methods: \code{"posterior"} (default), a
+#'   histogram of each sequence's largest posterior probability, coloured by
+#'   cluster; or \code{"covariates"}, a forest plot of the covariate effects,
+#'   for a model fitted with \code{covariates}. On a
+#'   \code{net_mmm_clustering}, \code{"predictors"} is an alias of
+#'   \code{"covariates"}.
+#' @param combined For the \code{plot()} methods with
+#'   \code{type = "covariates"}: \code{TRUE} (default) draws the forest panels
+#'   as one faceted plot; \code{FALSE} returns a list of ggplots, one per
+#'   cluster.
+#' @return The `print()` methods return their input invisibly. For a model
+#'   fitted with `covariates`, `summary()` also prints the covariate profiles
+#'   and effects and returns, invisibly, a `tidy_covariates` data frame of
+#'   the effects (one row per subgroup other than the reference and per
+#'   predictor term, so a factor gives one row per non-reference level; one
+#'   row per covariate test with `estimator = "chisq"`), with the
+#'   per-subgroup table as its `cluster_stats` attribute. The `plot()`
+#'   methods print the plot and return the `ggplot` invisibly; with
+#'   `type = "covariates"` and `combined = FALSE` they return, invisibly and
+#'   without printing, a list of `ggplot`s named by subgroup.
 #' @export
 print.net_mmm <- function(x, digits = 3L, ...) {
   .net_mmm_check_unused_dots("print.net_mmm", ...)
@@ -949,14 +1198,18 @@ print.net_mmm <- function(x, digits = 3L, ...) {
   cat(paste(.cluster_table_lines(cols), collapse = "\n"), "\n", sep = "")
 
   if (!is.null(x$covariates)) {
-    cov_names <- setdiff(
-      unique(x$covariates$coefficients$variable), "(Intercept)"
-    )
-    cat(sprintf("\n  Covariates: %s (integrated, %d predictors)\n",
-                paste(cov_names, collapse = ", "), length(cov_names)))
+    cat(.covariate_line(x$covariates,
+                        .mmm_covariate_label(x$covariate_effect)))
   }
 
   invisible(x)
+}
+
+# Label for how covariates entered the fit. Objects saved before
+# covariate_effect was stored carry NULL; they were fitted with the EM default.
+#' @noRd
+.mmm_covariate_label <- function(effect) {
+  if (identical(effect, "posthoc")) "post-hoc" else "integrated"
 }
 
 #' @rdname build_mmm
@@ -965,19 +1218,23 @@ summary.net_mmm <- function(object, ...) {
   .net_mmm_check_unused_dots("summary.net_mmm", ...)
   print(object)
   cat("\n")
-  for (m in seq_len(object$k)) {
+  invisible(lapply(seq_len(object$k), function(m) {
     n_in <- sum(object$assignments == m)
     cat(sprintf("--- Cluster %d (%.1f%%, n=%d) ---\n",
                 m, object$mixing[m] * 100, n_in))
     print(round(object$models[[m]]$weights, 3))
     cat("\n")
-  }
+  }))
 
   # Covariate analysis
   if (!is.null(object$covariates)) {
     cov <- object$covariates
     .print_covariate_profiles(
-      cov, "Covariate Analysis (integrated into EM -- influences cluster membership)"
+      cov, if (identical(object$covariate_effect, "posthoc")) {
+        "Covariate Analysis (post-hoc -- does not influence cluster membership)"
+      } else {
+        "Covariate Analysis (integrated into EM -- influences cluster membership)"
+      }
     )
   }
 
@@ -1011,13 +1268,15 @@ plot.net_mmm <- function(x, type = c("posterior", "covariates"),
                           combined = TRUE, ...) {
   .net_mmm_check_unused_dots("plot.net_mmm", ...)
   type <- match.arg(type)
-  stopifnot(is.logical(combined), length(combined) == 1L)
+  .assert(is.logical(combined), length(combined) == 1L, !is.na(combined))
 
   if (type == "covariates") {
     if (is.null(x$covariates)) {
-      stop("No covariate analysis found. Run build_mmm() with covariates.",
-           call. = FALSE)
+      stop(errorCondition(
+        "No covariate analysis found. Run build_mmm() with covariates.",
+        class = "nestimate_bad_input", call = NULL))
     }
+    .require_covariate_coefficients(x$covariates, "covariates")
     return(.plot_covariate_forest(
       x$covariates$coefficients,
       sprintf("Covariate Effects (ref: Cluster %s)",
@@ -1035,7 +1294,8 @@ plot.net_mmm <- function(x, type = c("posterior", "covariates"),
 #' @noRd
 .plot_mmm_posterior <- function(x) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) {
-    stop("Package 'ggplot2' required.", call. = FALSE) # nocov
+    stop(errorCondition("Package 'ggplot2' required.",
+                        class = "nestimate_missing_package", call = NULL)) # nocov
   }
 
   max_post <- apply(x$posterior, 1L, max)
@@ -1056,11 +1316,8 @@ plot.net_mmm <- function(x, type = c("posterior", "covariates"),
 }
 
 #' @rdname compare_mmm
-#' @param x For the \code{print()} and \code{plot()} methods: an object of class \code{mmm_compare}.
-#' @param object For the \code{summary()} method: an object of class \code{mmm_compare}.
-#' @return In \code{print.mmm_compare()}: The comparison table, invisibly, with the printed \code{best} marker column (\code{"<-- BIC"} / \code{"<-- ICL"}) added.
-#' @return In \code{summary.mmm_compare()}: A tidy data frame with one row per \code{k}, plus a \code{best} character column flagging the minimum-BIC and minimum-ICL solutions.
-#' @return In \code{plot.mmm_compare()}: A \code{ggplot} object, invisibly.
+#' @param x For the `print()` and `plot()` methods: an `mmm_compare` table.
+#' @param object For the `summary()` method: an `mmm_compare` table.
 #' @export
 print.mmm_compare <- function(x, ...) {
   .mmm_compare_check_unused_dots(...)
@@ -1069,7 +1326,7 @@ print.mmm_compare <- function(x, ...) {
   best_icl <- which.min(x$ICL)
   x$best <- ""
   x$best[best_bic] <- "<-- BIC"
-  if (best_icl != best_bic) x$best[best_icl] <- paste(x$best[best_icl], "<-- ICL")
+  if (best_icl != best_bic) x$best[best_icl] <- "<-- ICL"
   print.data.frame(x, row.names = FALSE, right = FALSE)
   invisible(x)
 }
@@ -1097,7 +1354,8 @@ summary.mmm_compare <- function(object, ...) {
 plot.mmm_compare <- function(x, ...) {
   .mmm_compare_check_unused_dots(...)
   if (!requireNamespace("ggplot2", quietly = TRUE)) { # nocov start
-    stop("Package 'ggplot2' required.", call. = FALSE)
+    stop(errorCondition("Package 'ggplot2' required.",
+                        class = "nestimate_missing_package", call = NULL))
   } # nocov end
 
   df <- data.frame(
@@ -1107,12 +1365,16 @@ plot.mmm_compare <- function(x, ...) {
     stringsAsFactors = FALSE
   )
 
-  p <- ggplot2::ggplot(df, ggplot2::aes(x = k, y = value, color = criterion)) +
+  # criteria differ in colour (Okabe-Ito) and in point shape
+  p <- ggplot2::ggplot(df, ggplot2::aes(x = k, y = value, color = criterion,
+                                        shape = criterion)) +
     ggplot2::geom_line(linewidth = 1) +
     ggplot2::geom_point(size = 3) +
     ggplot2::scale_x_continuous(breaks = x$k) +
+    ggplot2::scale_color_manual(values = .okabe_values(3L)) +
+    ggplot2::scale_shape_manual(values = .cluster_shapes(3L)) +
     ggplot2::labs(x = "k (components)", y = "Information Criterion",
-                  title = "MMM Model Selection", color = NULL) +
+                  title = "MMM Model Selection", color = NULL, shape = NULL) +
     ggplot2::theme_minimal(base_size = 12) +
     ggplot2::theme(legend.position = "bottom")
 
@@ -1127,19 +1389,22 @@ plot.mmm_compare <- function(x, ...) {
   }
   dot_names <- names(dots)
   dot_names[!nzchar(dot_names)] <- paste0("..", which(!nzchar(dot_names)))
-  stop(
-    method, "() got unsupported argument",
-    if (length(dots) == 1L) ": " else "s: ",
-    paste(dot_names, collapse = ", "),
-    call. = FALSE
-  )
+  stop(errorCondition(
+    paste0(
+      method, "() got unsupported argument",
+      if (length(dots) == 1L) ": " else "s: ",
+      paste(dot_names, collapse = ", ")
+    ),
+    class = "nestimate_bad_input", call = NULL
+  ))
 }
 
 .net_mmm_check_digits <- function(digits) {
   if (!is.numeric(digits) || length(digits) != 1L || !is.finite(digits) ||
       digits != floor(digits) || digits < 0L) {
-    stop("'digits' must be a single non-negative whole finite number.",
-         call. = FALSE)
+    stop(errorCondition(
+      "'digits' must be a single non-negative whole finite number.",
+      class = "nestimate_bad_input", call = NULL))
   }
   invisible(TRUE)
 }
@@ -1151,12 +1416,14 @@ plot.mmm_compare <- function(x, ...) {
   }
   dot_names <- names(dots)
   dot_names[!nzchar(dot_names)] <- paste0("..", which(!nzchar(dot_names)))
-  stop(
-    "mmm_compare method got unsupported argument",
-    if (length(dots) == 1L) ": " else "s: ",
-    paste(dot_names, collapse = ", "),
-    call. = FALSE
-  )
+  stop(errorCondition(
+    paste0(
+      "mmm_compare method got unsupported argument",
+      if (length(dots) == 1L) ": " else "s: ",
+      paste(dot_names, collapse = ", ")
+    ),
+    class = "nestimate_bad_input", call = NULL
+  ))
 }
 
 # ---------------------------------------------------------------------------
@@ -1185,31 +1452,38 @@ plot.mmm_compare <- function(x, ...) {
   .restore_htna_group(nets, mmm$htna_partition)
 }
 
-#' Cluster sequences using Mixed Markov Models
+#' Cluster sequences with a mixed Markov model
 #'
-#' Fits a mixture of Markov chains to sequence data and returns the fitted
-#' \code{net_mmm} clustering object. The fit retains assignments, posterior
-#' probabilities, mixing proportions, information criteria, and the fitted
-#' component models.
+#' @description
+#' `cluster_mmm()` clusters sequences by fitting a mixture of first-order
+#' Markov chains and returns the fitted `net_mmm` object: the same fit, with
+#' the same arguments, as [build_mmm()]. The fit holds each sequence's
+#' subgroup and posterior probabilities, the mixing proportions, the
+#' information criteria and the subgroups' transition matrices.
 #'
-#' To materialize one network per fitted cluster, pass the result to
-#' \code{\link{build_network}} or use
-#' \code{cluster_network(..., cluster_by = "mmm")} for fitting and network
-#' construction in one call.
+#' Pass the fit to [build_network()] to get one network per subgroup, or use
+#' `cluster_network(..., cluster_by = "mmm")` to fit and build the networks
+#' in one call. [build_mmm()] explains how to read the fit and what to check
+#' before trusting it.
+#'
+#' @details
+#' `cluster_mmm()` takes the arguments of [build_mmm()] plus `cluster_by`, so
+#' its call has the same shape as [cluster_network()].
 #'
 #' @inheritParams build_mmm
-#' @param cluster_by Character. Accepted only as \code{"mmm"} (the
-#'   default). Present so \code{cluster_mmm()} and \code{cluster_network()}
-#'   share the same call shape; any other value raises an error pointing
-#'   at \code{\link{cluster_network}}.
-#' @param ... Unsupported. Supplying unused arguments raises an error.
-#' @return A fitted \code{net_mmm} clustering object. This is the same object
-#'   contract returned by \code{\link{build_mmm}}. For HTNA input, its
-#'   preserved actor partition is restored when the fit is materialized with
-#'   \code{\link{build_network}} or \code{Nestimate::as_htna()}.
-#' @seealso \code{\link{build_mmm}}, \code{\link{build_network}}, and
-#'   \code{\link{cluster_network}} for fitting and immediately materializing
-#'   per-cluster networks
+#' @param cluster_by The clustering family. Only `"mmm"` (the default) is
+#'   accepted; it is there so `cluster_mmm()` and [cluster_network()] share
+#'   one call shape. Any other value raises an error that points to
+#'   [cluster_network()].
+#' @param ... Not used; any extra argument raises an error.
+#' @return A `net_mmm` object, exactly as [build_mmm()] returns it: `print()`,
+#'   [summary()] and `plot()` read it, [build_network()] gives one network per subgroup, [cluster_diagnostics()] the quality of the classification and, for sequences
+#'   built from long data with `actor`/`session`, [session_ids()] gives each
+#'   sequence's subgroup. [build_mmm()] lists its fields. For HTNA input,
+#'   the actor partition is kept and restored when the fit is turned into
+#'   networks with [build_network()] or [as_htna()].
+#' @seealso [build_mmm()], [build_network()], and [cluster_network()] for
+#'   fitting and building the per-cluster networks in one call.
 #' @examples
 #' seqs <- data.frame(V1 = sample(c("A","B","C"), 30, TRUE),
 #'                    V2 = sample(c("A","B","C"), 30, TRUE))
@@ -1239,18 +1513,21 @@ cluster_mmm <- function(data, k = 2L, n_starts = 50L, max_iter = 200L,
   if (length(dots) > 0L) {
     dot_names <- names(dots)
     dot_names[!nzchar(dot_names)] <- paste0("..", which(!nzchar(dot_names)))
-    stop("cluster_mmm() got unsupported argument",
+    stop(errorCondition(paste0("cluster_mmm() got unsupported argument",
          if (length(dots) == 1L) ": " else "s: ",
-         paste(dot_names, collapse = ", "), call. = FALSE)
+         paste(dot_names, collapse = ", ")),
+         class = "nestimate_bad_input", call = NULL))
   }
 
   # cluster_by exists for API parity with cluster_network() so a single
   # surface argument toggles the clustering family. Only "mmm" is valid
   # here; anything else is a programming error worth catching loudly.
   if (!identical(as.character(cluster_by), "mmm")) {
-    stop("cluster_mmm() only supports cluster_by = \"mmm\". For other ",
-         "clustering algorithms, use cluster_network(..., cluster_by = ...).",
-         call. = FALSE)
+    stop(errorCondition(
+      paste0(
+        "cluster_mmm() only supports cluster_by = \"mmm\". For other ",
+        "clustering algorithms, use cluster_network(..., cluster_by = ...)."),
+      class = "nestimate_bad_input", call = NULL))
   }
   build_mmm(data = data, k = k, n_starts = n_starts,
             max_iter = max_iter, tol = tol, smooth = smooth,
@@ -1293,11 +1570,8 @@ print.net_mmm_clustering <- function(x, digits = 3L, ...) {
   cat(paste(.cluster_table_lines(cols), collapse = "\n"), "\n", sep = "")
 
   if (!is.null(x$covariates)) {
-    cov_names <- setdiff(
-      unique(x$covariates$coefficients$variable), "(Intercept)"
-    )
-    cat(sprintf("\n  Covariates: %s (integrated, %d predictors)\n",
-                paste(cov_names, collapse = ", "), length(cov_names)))
+    cat(.covariate_line(x$covariates,
+                        .mmm_covariate_label(x$covariate_effect)))
   }
 
   invisible(x)
@@ -1305,24 +1579,48 @@ print.net_mmm_clustering <- function(x, digits = 3L, ...) {
 
 #' @rdname build_mmm
 #' @section Methods:
-#' * \code{plot.net_mmm_clustering()}: Plot routines for the MMM clustering metadata attached to the \code{netobject_group} that \code{\link{build_network}} materializes from a \code{\link{cluster_mmm}} fit (or that \code{\link{cluster_network}} returns directly with \code{cluster_by = "mmm"}). Mirrors the type-driven surface of \code{\link{plot.net_clustering}} but covers only the metrics the EM fit produces -- there is no distance matrix on an MMM clustering, so \code{"silhouette"} / \code{"mds"} / \code{"heatmap"} aren't defined here and the dispatcher raises a clear error if you ask for one of those on an MMM result.
-#' * \code{print.net_mmm()}: Compact summary of a Mixed Markov Model fit. Header carries dimensions and information criteria; cluster table carries N, mixing share, and per-cluster average posterior probability (AvePP). Layout matches \code{\link{print.net_clustering}} so distance- and model-based clusterings can be compared at a glance.
-#' * \code{print.net_mmm_clustering()}: Prints the clustering metadata attached to the \code{netobject_group} that \code{\link{build_network}} materializes from a \code{\link{cluster_mmm}} fit (\code{attr(grp, "clustering")}). Layout mirrors \code{\link{print.net_clustering}}: a one-line dimension header, a quality line with AvePP / entropy / classification error, information criteria, and a per-cluster table.
+#' `print()` of a `net_mmm` shows a header with the numbers of sequences,
+#' subgroups and states, the log-likelihood and the information criteria; a
+#' quality line with the overall AvePP, the normalised entropy (0 when every
+#' sequence is classified with certainty, 1 when all posteriors are equal)
+#' and the classification error (the expected share of sequences
+#' misclassified when each is assigned to its most likely subgroup, the mean
+#' of one minus the largest posterior; Vermunt & Magidson, 2005); a line when the EM did not converge;
+#' and one row per subgroup with its size, mixing proportion and AvePP. For a
+#' model fitted with `covariates`, a last line names them, says whether they
+#' entered the EM (integrated) or were related post hoc, and gives their
+#' number. The layout follows `print()` of a `net_clustering` from
+#' [build_clusters()], so dissimilarity-based and model-based clusterings read
+#' alike.
+#'
+#' [build_network()] on a fit, and [cluster_network()] with
+#' `cluster_by = "mmm"`, return a `netobject_group` whose `"clustering"`
+#' attribute is a `net_mmm_clustering`: the fit without its
+#' subgroup networks. Its `print()` shows the same quality line,
+#' information criteria and subgroup table, without the state count, the
+#' log-likelihood or the convergence line, and its `plot()` draws the same
+#' two views as `plot()` of a `net_mmm`. The `"silhouette"`, `"mds"` and
+#' `"heatmap"` views of a dissimilarity-based clustering need a distance
+#' matrix, which an MMM clustering does not have, so asking for them raises
+#' an error.
 #' @export
 plot.net_mmm_clustering <- function(x, type = c("posterior", "covariates",
                                                  "predictors"),
                                      combined = TRUE, ...) {
   .net_mmm_check_unused_dots("plot.net_mmm_clustering", ...)
   type <- match.arg(type)
-  stopifnot(is.logical(combined), length(combined) == 1L)
+  .assert(is.logical(combined), length(combined) == 1L, !is.na(combined))
   if (type == "predictors") type <- "covariates"
 
   if (type == "covariates") {
     if (is.null(x$covariates)) {
-      stop("No covariate analysis on this clustering. Re-run ",
-           "cluster_mmm() (or build_mmm()) with covariates = ...",
-           call. = FALSE)
+      stop(errorCondition(
+        paste0(
+          "No covariate analysis on this clustering. Re-run ",
+          "cluster_mmm() (or build_mmm()) with covariates = ..."),
+        class = "nestimate_bad_input", call = NULL))
     }
+    .require_covariate_coefficients(x$covariates, "covariates")
     return(.plot_covariate_forest(
       x$covariates$coefficients,
       sprintf("Covariate Effects (ref: Cluster %s)",
@@ -1334,4 +1632,43 @@ plot.net_mmm_clustering <- function(x, type = c("posterior", "covariates",
   # type == "posterior": .plot_mmm_posterior() reads only $posterior +
   # $assignments, both carried by net_mmm_clustering.
   .plot_mmm_posterior(x)
+}
+
+# The rows of an association network (cor, pcor, glasso, ising, mgm) are
+# variables, so it has no transitions to fit a mixture of chains on.
+.mmm_refuse_association <- function(net) {
+  if (isTRUE(net$method %in% .association_methods)) {
+    stop(errorCondition(sprintf(paste(
+      "build_mmm(): this \"%s\" network holds variables, not sequences of",
+      "states. Build it with a transition method or pass the sequences."),
+      net$method), class = "nestimate_bad_input", call = NULL))
+  }
+  invisible(NULL)
+}
+
+
+#' Counts of a network converted from a tna model, when they can be trusted
+#'
+#' `cograph::as_cograph()` keeps a tna model's weights and encoded sequences,
+#' but not its type, windows or settings. The sequences are read as plain
+#' positions only when recounting them reproduces the weights, as counts or as
+#' row probabilities; otherwise the conversion lost something and NULL is
+#' returned for the caller to refuse.
+#' @noRd
+.tna_conversion_counts <- function(x) {
+  w <- x$weights
+  if (!is.matrix(w) || is.null(x$data) || is.null(rownames(w))) return(NULL)
+  data <- .as_netobject(x)$data
+  if (!is.data.frame(data) || nrow(data) == 0L) return(NULL)
+  counts <- build_network(data, method = "frequency",
+                          state_cols = names(data))$weights
+  states <- rownames(w)
+  if (!all(rownames(counts) %in% states)) return(NULL)
+  full <- matrix(0, length(states), length(states),
+                 dimnames = list(states, states))
+  full[rownames(counts), colnames(counts)] <- counts
+  sums <- rowSums(full)
+  probs <- full / ifelse(sums > 0, sums, 1)
+  same <- function(a) isTRUE(all.equal(unname(a), unname(w), tolerance = 1e-10))
+  if (same(full) || same(probs)) full else NULL
 }

@@ -11,9 +11,9 @@ testthat::skip_on_cran()
 # Numerical equivalence against `mlVAR::mlVAR()` is not shipped; it lives in
 # the local suite (local_testing_and_equivalence/).
 #
-# Plotting is cograph's responsibility. Nestimate never calls cograph and
-# does not define a plot method for net_mlvar; each constituent is a
-# standard cograph_network that cograph::splot dispatches on directly.
+# plot.net_mlvar draws each constituent with cograph::splot() when cograph
+# is installed (base graphics otherwise); it replaces idiographic's method,
+# which would transpose the predictor -> outcome temporal matrix again.
 
 test_that("build_mlvar returns a net_mlvar / netobject_group", {
   d <- simulate_data("mlvar", seed = 1)
@@ -103,11 +103,11 @@ test_that("build_mlvar validates required arguments", {
   vars <- attr(d, "vars")
 
   expect_error(build_mlvar(list(), vars = vars, id = "id"),
-               "is.data.frame")
+               "`data`", class = "nestimate_bad_input")
   expect_error(build_mlvar(d, vars = "only_one", id = "id"),
-               "length")
+               "`vars`", class = "nestimate_bad_input")
   expect_error(build_mlvar(d, vars = vars, id = c("a", "b")),
-               "length")
+               "`id`", class = "nestimate_bad_input")
   expect_error(build_mlvar(d, vars = vars, id = "nonexistent_column"),
                "not found in data")
   expect_error(build_mlvar(d, vars = vars, id = "id", lag = 0),
@@ -120,9 +120,10 @@ test_that("print.net_mlvar shows the three-network structure", {
   fit <- build_mlvar(d, vars = vars, id = "id", day = "day", beep = "beep")
 
   joined <- paste(capture.output(print(fit)), collapse = "\n")
-  expect_match(joined, "\\$temporal")
-  expect_match(joined, "\\$contemporaneous")
-  expect_match(joined, "\\$between")
+  expect_match(joined, "temporal", fixed = TRUE)
+  expect_match(joined, "contemporaneous", fixed = TRUE)
+  expect_match(joined, "between", fixed = TRUE)
+  expect_no_match(joined, "$", fixed = TRUE)
   expect_match(joined,
                sprintf("%d x %d directed", length(vars), length(vars)))
   expect_match(joined, "edges significant at p<0.05")
@@ -141,9 +142,7 @@ test_that("summary.net_mlvar reports B, Theta, and between blocks", {
 
 # ---- Fit diagnostics ----
 
-test_that("build_mlvar warns on singular fit", {
-  # Create data that will produce a singular random-effects fit:
-  # very few subjects, minimal variation in random intercepts
+test_that("build_mlvar warns when the between-subjects network is not estimable", {
   set.seed(42)
   d <- data.frame(
     id   = rep(1:2, each = 20),
@@ -152,20 +151,93 @@ test_that("build_mlvar warns on singular fit", {
     V1   = rnorm(40, 0, 0.001),  # near-zero variance
     V2   = rnorm(40, 0, 0.001)
   )
-  # With near-zero variance and only 2 subjects, lmer will likely
-  # produce a singular fit; we just verify the warning mechanism works
-  result <- tryCatch(
-    withCallingHandlers(
-      build_mlvar(d, vars = c("V1", "V2"), id = "id", day = "day", beep = "beep"),
-      warning = function(w) {
-        if (grepl("singular", w$message)) {
-          invokeRestart("muffleWarning")
-        }
-      }
-    ),
-    error = function(e) NULL
-  )
-  # Test passes if no error — the warning pathway is exercised
-  # (the actual singular condition depends on the data/optimizer)
-  expect_true(TRUE)
+  # Two subjects with almost no variation: each lmer fit is singular, and with
+  # no random-intercept variance the between-subjects network is the zero
+  # matrix. Both are warned about.
+  raised <- character(0)
+  fit <- withCallingHandlers(
+    build_mlvar(d, vars = c("V1", "V2"), id = "id", day = "day",
+                beep = "beep"),
+    warning = function(w) {
+      raised <<- c(raised, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    })
+  expect_true(any(grepl("singular fit", raised)))
+  expect_true(any(grepl("Between-subjects network not estimable", raised)))
+  expect_equal(max(abs(fit$between$weights)), 0)
+})
+
+# ---- Edge direction, p-values, method registration (2026-11-08) ----
+
+.mlvar_lagged_panel <- function() {
+  # b at t - 1 drives a at t with coefficient 0.6; a does not drive b.
+  set.seed(1)
+  do.call(rbind, lapply(seq_len(30), function(i) {
+    n <- 40
+    b <- stats::rnorm(n) + stats::rnorm(1)
+    a <- c(stats::rnorm(1), 0.6 * b[-n] + stats::rnorm(n - 1, sd = 1.5)) +
+      stats::rnorm(1)
+    data.frame(id = i, beep = seq_len(n), a = a, b = b)
+  }))
+}
+
+test_that("temporal edges run from the lagged predictor to the outcome", {
+  fit <- build_mlvar(.mlvar_lagged_panel(), vars = c("a", "b"),
+                     id = "id", beep = "beep")
+  w  <- fit$temporal$weights
+  cf <- coefs(fit)
+  beta_b_on_a <- cf$beta[cf$outcome == "a" & cf$predictor == "b"]
+  beta_a_on_b <- cf$beta[cf$outcome == "b" & cf$predictor == "a"]
+  # row = predictor, column = outcome (the transpose of mlVAR's Beta);
+  # before the fix w["a", "b"] held the b -> a effect.
+  expect_equal(w["b", "a"], beta_b_on_a)
+  expect_equal(w["a", "b"], beta_a_on_b)
+  expect_gt(w["b", "a"], 0.5)
+  expect_lt(abs(w["a", "b"]), 0.2)
+  # the edge list follows the matrix: from b to a with the 0.6-ish weight
+  e <- fit$temporal$edges
+  ids <- stats::setNames(seq_along(rownames(w)), rownames(w))
+  expect_equal(e$weight[e$from == ids[["b"]] & e$to == ids[["a"]]],
+               beta_b_on_a)
+})
+
+test_that("coefs() p-values do not underflow to zero for large t", {
+  fit <- build_mlvar(.mlvar_lagged_panel(), vars = c("a", "b"),
+                     id = "id", beep = "beep")
+  cf <- coefs(fit)
+  big <- cf[cf$outcome == "a" & cf$predictor == "b", ]
+  expect_gt(abs(big$t), 8.5)
+  expect_identical(2 * (1 - stats::pnorm(abs(big$t))), 0)
+  # 2 * (1 - pnorm(|t|)) is exactly 0 here; the upper tail is not.
+  expect_gt(big$p, 0)
+  expect_equal(cf$p, 2 * stats::pnorm(-abs(cf$t)))
+  expect_identical(cf$significant, cf$p < 0.05)
+})
+
+test_that("Nestimate's print/summary methods for net_mlvar win dispatch", {
+  # idiographic registers its own net_mlvar methods; importing from it
+  # loads its namespace before Nestimate registers, so Nestimate's win.
+  expect_true("fit_mlvar" %in%
+                getNamespaceImports(asNamespace("Nestimate"))$idiographic)
+  fit <- build_mlvar(.mlvar_lagged_panel(), vars = c("a", "b"),
+                     id = "id", beep = "beep")
+  expect_identical(environment(getS3method("print", "net_mlvar")),
+                   asNamespace("Nestimate"))
+  expect_identical(environment(getS3method("summary", "net_mlvar")),
+                   asNamespace("Nestimate"))
+  utils::capture.output(s <- summary(fit))
+  expect_identical(s, coefs(fit))
+})
+
+test_that("plot.net_mlvar is Nestimate's and draws every layer", {
+  fit <- build_mlvar(.mlvar_lagged_panel(), vars = c("a", "b"),
+                     id = "id", beep = "beep")
+  expect_identical(environment(getS3method("plot", "net_mlvar")),
+                   asNamespace("Nestimate"))
+  pdf_file <- tempfile(fileext = ".pdf")
+  grDevices::pdf(pdf_file)
+  on.exit({ grDevices::dev.off(); unlink(pdf_file) }, add = TRUE)
+  expect_identical(plot(fit), fit)
+  expect_identical(plot(fit, layer = "temporal"), fit)
+  expect_error(plot(fit, layer = "lagged"))
 })

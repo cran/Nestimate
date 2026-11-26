@@ -2,25 +2,49 @@
 % Please edit documentation in R/simplicial.R
 \name{verify_simplicial}
 \alias{verify_simplicial}
-\title{Verify Simplicial Complex Against igraph}
+\alias{print.net_simplicial_check}
+\title{Verify a simplicial complex against igraph}
 \usage{
 verify_simplicial(mat, threshold = 0)
+
+\method{print}{net_simplicial_check}(x, ...)
 }
 \arguments{
-\item{mat}{A square adjacency matrix.}
+\item{mat}{A square weight matrix, or a network object whose weight
+matrix \code{\link[=build_simplicial]{build_simplicial()}} reads (a \code{netobject}, \code{tna} model,
+\code{cograph_network} or \code{net_hon}).}
 
-\item{threshold}{Edge weight threshold.}
+\item{threshold}{The smallest absolute edge weight an edge needs to
+enter, as in \code{\link[=build_simplicial]{build_simplicial()}}. Default \code{0}.}
+
+\item{x}{For the print() method: a \code{net_simplicial_check} from
+verify_simplicial().}
+
+\item{...}{For the print() method: not used.}
 }
 \value{
-Invisibly, a list with \code{cliques_match} (logical: do the
-simplices match \code{igraph::cliques()} exactly),
-\code{n_simplices_ours}, \code{n_simplices_igraph}, \code{betti},
-\code{euler}, and \code{f_vector}. The comparison is also printed to
-the console.
+A list of class \code{net_simplicial_check}: \code{cliques_match} (whether
+the simplices equal the cliques from \code{igraph::cliques()} exactly),
+\code{n_simplices_ours}, \code{n_simplices_igraph}, \code{betti}, \code{euler},
+\code{euler_matches} (whether \code{euler} equals the alternating sum of \code{betti})
+and \code{f_vector}. For the print() method: \code{x}, invisibly, after printing
+the two checks and the Betti numbers.
 }
 \description{
-Cross-validates clique finding and Betti numbers against igraph
-and known topological invariants. Useful for testing.
+\code{verify_simplicial()} builds the clique complex of \code{mat} with
+\code{\link[=build_simplicial]{build_simplicial()}} and checks it against two independent references:
+its simplices
+against the cliques \code{igraph::cliques()} finds in the same thresholded
+graph, and its Euler characteristic against the alternating sum of its
+Betti numbers (the Euler-Poincare theorem). Its print method shows the
+result of each check and the Betti numbers; it is meant for testing. It needs
+\pkg{igraph}, and raises an error without it.
+}
+\details{
+The complex is built with the default \code{max_dim = 10}, while
+\code{igraph::cliques()} has no size limit, so a graph with a clique of more
+than 11 nodes reports a mismatch, with a warning of class
+\code{nestimate_truncated_complex} from \code{\link[=betti_numbers]{betti_numbers()}}.
 }
 \examples{
 \dontshow{if (requireNamespace("igraph", quietly = TRUE)) withAutoprint(\{ # examplesIf}

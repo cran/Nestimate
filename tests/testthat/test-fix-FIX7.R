@@ -87,7 +87,8 @@ test_that("A10-F02: default-tol full-support chain hitting unchanged", {
   # tol-thresholded reach equals the raw P>0 reach, so hitting is the
   # documented all-reachable result.
   net <- suppressWarnings(
-    build_network(as.data.frame(group_regulation_long), method = "relative"))
+    build_network(as.data.frame(group_regulation_long), method = "relative",
+                  action = "Action", time = "Time"))
   cs <- chain_structure(net)
   H <- cs$hitting_probabilities
   expect_false(any(is.na(H)))
@@ -124,11 +125,8 @@ test_that("A10-F03: redundancy_norm equals (Hpi - h)/Hpi, footer matches", {
   expect_false(grepl("Normalised: raw / log_2(n_states); 0 = deterministic, 1 = uniform.",
                       print_txt, fixed = TRUE))
 
-  sum_txt <- paste(capture.output(print(summary(te))), collapse = "\n")
-  expect_true(grepl("relative redundancy (H(pi) - h(P)) / H(pi)",
-                    sum_txt, fixed = TRUE))
-  expect_false(grepl("Normalised values are raw / log_2(n_states), in [0, 1].",
-                      sum_txt, fixed = TRUE))
+  # summary() returns the per-state table as a data frame; the footer is
+  # print()'s, checked above
 })
 
 test_that("A10-F04: transition_entropy @return lists every real slot", {
@@ -147,7 +145,7 @@ test_that("A10-F04: markov_order_test @return lists every real slot/column", {
                          max_order = 3, n_perm = 15, seed = 1)
   documented_slots <- c("optimal_order", "bic_order", "aic_order",
                         "test_table", "permutation_null", "logliks",
-                        "layer_dofs", "transition_matrices", "states",
+                        "layer_dofs", "dof_method", "transition_matrices", "states",
                         "n_sequences", "n_observations", "n_perm",
                         "alpha", "max_order")
   expect_setequal(names(r), documented_slots)

@@ -19,8 +19,8 @@ NULL
   if (is.null(labels)) return(NULL)
   if (is.data.frame(labels)) {
     if (ncol(labels) < 2L) {
-      stop("`labels` data.frame must have at least two columns.",
-           call. = FALSE)
+      stop(errorCondition("`labels` data.frame must have at least two columns.",
+                          class = "nestimate_bad_input", call = NULL))
     }
     map <- setNames(as.character(labels[[2]]), as.character(labels[[1]]))
     return(.validate_label_map(map))
@@ -31,8 +31,9 @@ NULL
   if (is.character(labels) && !is.null(names(labels))) {
     return(.validate_label_map(labels))
   }
-  stop("`labels` must be a named character vector, named list, or 2-column ",
-       "data.frame (name, label).", call. = FALSE)
+  stop(errorCondition(paste0(
+    "`labels` must be a named character vector, named list, or 2-column ",
+    "data.frame (name, label)."), class = "nestimate_bad_input", call = NULL))
 }
 
 .validate_label_map <- function(map) {
@@ -40,17 +41,20 @@ NULL
   map <- as.character(map)
   names(map) <- key
   if (is.null(key) || any(is.na(key)) || any(!nzchar(key))) {
-    stop("`labels` must have non-empty source names.", call. = FALSE)
+    stop(errorCondition("`labels` must have non-empty source names.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   if (anyDuplicated(key)) {
-    stop("`labels` source names must be unique.", call. = FALSE)
+    stop(errorCondition("`labels` source names must be unique.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   if (any(is.na(map)) || any(!nzchar(map))) {
-    stop("`labels` values must be non-missing and non-empty.",
-         call. = FALSE)
+    stop(errorCondition("`labels` values must be non-missing and non-empty.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   if (anyDuplicated(map)) {
-    stop("`labels` values must be unique.", call. = FALSE)
+    stop(errorCondition("`labels` values must be unique.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   map
 }
@@ -68,42 +72,66 @@ NULL
   if (is.null(map)) return(x)
 
   remap <- function(v) {
+    v <- as.character(v)
     out <- map[v]; out[is.na(out)] <- v[is.na(out)]; unname(out)
   }
   check_unique <- function(v) {
     if (anyDuplicated(v)) {
-      stop("`labels` must map nodes to unique labels.", call. = FALSE)
+      stop(errorCondition("`labels` must map nodes to unique labels.",
+                          class = "nestimate_bad_input", call = NULL))
     }
     v
   }
 
-  if (inherits(x, "mcml")) {
-    # Apply the label remap to the values inside a cluster's $data so
-    # they line up with the relabeled $weights rownames. Without this,
-    # bootstrap_network() in its precomputed fast path silently
-    # produces all-zero matrices because match($data, states) returns
-    # NA for every cell. Values not in `map` (e.g. macro $data carries
-    # cluster names) are preserved.
-    remap_data <- function(d) {
-      if (is.null(d)) return(d)
-      if (is.data.frame(d)) {
-        for (j in seq_along(d)) {
-          col <- d[[j]]
-          if (is.factor(col)) {
-            levels(col) <- remap(levels(col))
-            d[[j]] <- col
-          } else if (is.character(col)) {
-            d[[j]] <- remap(col)
-          }
-        }
-        return(d)
+  # Apply the label remap to the values inside a network's $data so
+  # they line up with the relabeled $weights rownames. Without this,
+  # bootstrap_network() in its precomputed fast path silently
+  # produces all-zero matrices because match($data, states) returns
+  # NA for every cell. Values not in `map` (e.g. macro $data carries
+  # cluster names) are preserved.
+  remap_data <- function(d, columns = colnames(d) %||% seq_len(NCOL(d))) {
+    if (is.null(d)) return(d)
+    # Numeric sequence states are literal labels, unlike association
+    # measurements and one-hot indicators (which never enter this path).
+    # When any column holds a mapped state, every numeric state column
+    # becomes character: converting only those columns would leave the
+    # others numeric, and as.matrix() then pads them (" 2"), so the
+    # resampler's match() against the labels silently drops those cells.
+    cols_in <- if (is.data.frame(d)) intersect(columns, names(d)) else
+      intersect(columns, colnames(d) %||% seq_len(NCOL(d)))
+    holds_states <- any(vapply(cols_in, \(j) {
+      v <- if (is.data.frame(d)) d[[j]] else d[, j]
+      any(as.character(v) %in% names(map))
+    }, logical(1)))
+    remap_column <- function(col) {
+      if (is.factor(col)) {
+        levels(col) <- remap(levels(col))
+        return(col)
       }
-      if (is.matrix(d) && is.character(d)) {
-        d[] <- remap(as.vector(d))
-        return(d)
+      if (is.character(col) || holds_states) {
+        return(remap(col))
       }
-      d
+      col
     }
+    if (is.data.frame(d)) {
+      columns <- intersect(columns, names(d))
+      d[columns] <- lapply(d[columns], remap_column)
+      return(d)
+    }
+    if (is.matrix(d)) {
+      columns <- if (is.character(columns)) {
+        match(columns, colnames(d), nomatch = 0L)
+      } else columns
+      columns <- columns[columns > 0L & columns <= ncol(d)]
+      frame <- as.data.frame(d, stringsAsFactors = FALSE)
+      frame[columns] <- lapply(frame[columns], remap_column)
+      out <- as.matrix(frame)
+      dimnames(out) <- dimnames(d)
+      return(out)
+    }
+    d
+  }
+  if (inherits(x, "mcml")) {
     relabel_one <- function(net) {
       if (is.null(net)) return(net)
       net$labels <- check_unique(remap(net$labels))
@@ -123,6 +151,7 @@ NULL
   }
 
   if (inherits(x, "netobject")) {
+    original_states <- rownames(x$weights) %||% colnames(x$weights)
     if (!is.null(x$nodes) && "name" %in% names(x$nodes)) {
       x$nodes$label <- check_unique(remap(as.character(x$nodes$name)))
     }
@@ -132,6 +161,75 @@ NULL
         mapped <- check_unique(remap(nm))
         dimnames(x$weights) <- list(mapped, mapped)
       }
+    }
+    # A wide sequence stores nodes in its cells, while association and
+    # one-hot inputs store nodes in column names. Renaming positional wide
+    # columns would invalidate params$cols, and remapping numeric indicator
+    # or association values would change the observations themselves.
+    sequence_methods <- c("relative", "frequency", "co_occurrence",
+                          "attention", "ngram", "gap", "reverse", "latency")
+    column_nodes <- !x$method %in% sequence_methods ||
+      !is.null(.param_get(x$params, "codes")) ||
+      identical(.param_get(x$params, "format"), "onehot")
+    if (column_nodes) {
+      old_columns <- colnames(x$data)
+      if (!is.null(old_columns)) {
+        new_columns <- old_columns
+        is_node <- old_columns %in% original_states
+        new_columns[is_node] <- remap(old_columns[is_node])
+        colnames(x$data) <- check_unique(new_columns)
+        rename_columns <- function(v) {
+          if (is.null(v)) return(NULL)
+          idx <- match(v, old_columns)
+          matched <- !is.na(idx)
+          v[matched] <- new_columns[idx[matched]]
+          v
+        }
+        column_roles <- c("cols", "codes", "action", "id", "id_col",
+                          "actor", "time", "session", "order", "group")
+        update_roles <- function(args) {
+          roles <- intersect(column_roles, names(args))
+          args[roles] <- lapply(args[roles], rename_columns)
+          args
+        }
+        x$params <- update_roles(x$params)
+        if (!is.null(x$build_args)) x$build_args <- update_roles(x$build_args)
+      }
+    } else {
+      id_columns <- unique(c(.param_get(x$params, "id"),
+                             .param_get(x$params, "id_col"),
+                             .param_get(x$params, "actor")))
+      columns <- .param_get(x$params, "cols") %||%
+        setdiff(colnames(x$data), id_columns)
+      x$data <- remap_data(x$data, columns)
+      state_roles <- intersect(c("alphabet", "begin_state", "end_state"),
+                               names(x$params))
+      x$params[state_roles] <- lapply(x$params[state_roles], remap)
+    }
+    if (!is.null(x$initial)) names(x$initial) <- remap(names(x$initial))
+    # a palette set before relabelling follows its states to their labels
+    if (!is.null(x[["state_colors"]])) {
+      names(x$state_colors) <- remap(names(x$state_colors))
+    }
+    if (!is.null(x[["palette_base"]])) {
+      names(x$palette_base) <- remap(names(x$palette_base))
+    }
+    if (!is.null(x$predictability)) {
+      names(x$predictability) <- remap(names(x$predictability))
+    }
+    # matrices laid out as the weights follow them to the labels (latency's
+    # n_replies and median_latency are read by name in bootstrap_network())
+    beside_weights <- intersect(c("frequency_matrix", "n_replies",
+                                  "median_latency"), names(x))
+    x[beside_weights] <- lapply(x[beside_weights], function(m) {
+      if (is.matrix(m)) {
+        dimnames(m) <- lapply(dimnames(m),
+                              function(d) if (is.null(d)) d else remap(d))
+      }
+      m
+    })
+    if (is.data.frame(x$node_groups) && "node" %in% names(x$node_groups)) {
+      x$node_groups$node <- remap(as.character(x$node_groups$node))
     }
     return(x)
   }
@@ -274,7 +372,8 @@ safe_sd <- function(x) {
 #' Coerce tna or netobject to labeled sequence data.frame
 #'
 #' When \code{data} is a \code{tna} or \code{netobject}, extracts the
-#' sequence data and converts numeric state IDs to label names. This
+#' sequence data and decodes positional IDs only for \code{tna} input.
+#' A \code{netobject} stores literal states, including numeric states. This
 #' allows \code{build_hon()}, \code{build_hypa()}, and other pathway
 #' functions to accept model objects directly.
 #'
@@ -283,21 +382,60 @@ safe_sd <- function(x) {
 #' @return A data.frame or list suitable for \code{.hon_parse_input()}.
 #' @noRd
 .coerce_sequence_input <- function(data) {
+  # Only sequences of states read as sequences: a group of networks, the 0/1
+  # codes of a one-hot network, the variables of an association network and a
+  # list of anything but state vectors would otherwise become "states".
+  if (inherits(data, "netobject_group")) {
+    stop(errorCondition(paste(
+      "A netobject_group holds one network per group, not one set of",
+      "sequences; pass one group's network or the sequences."),
+      class = "nestimate_bad_input", call = NULL))
+  }
+  if (inherits(data, c("netobject", "cograph_network"))) {
+    params <- data$params
+    if (is.list(params) && (!is.null(params[["codes"]]) ||
+                            identical(params[["format"]], "onehot"))) {
+      stop(errorCondition(paste(
+        "This is a one-hot network, whose data hold 0 and 1 per code, not",
+        "positions of states. Build it from sequences."),
+        class = "nestimate_bad_input", call = NULL))
+    }
+    if (isTRUE(data$method %in% c("cor", "pcor", "glasso", "ising", "mgm"))) {
+      stop(errorCondition(sprintf(paste(
+        "This \"%s\" network holds variables, not sequences of states; build",
+        "it with a transition method or pass the sequences."), data$method),
+        class = "nestimate_bad_input", call = NULL))
+    }
+    # the layer of an mcml built from an edge list holds one transition (and
+    # its weight) per row, not one sequence per row
+    if (identical(attr(data$data, "source"), "edgelist")) {
+      stop(errorCondition(paste(
+        "This network was built from an edge list: its data hold one",
+        "weighted transition per row, not sequences of states. Pass the",
+        "sequences, or build the network from them."),
+        class = "nestimate_bad_input", call = NULL))
+    }
+  }
   if (inherits(data, "tna")) {
     if (is.null(data$data)) { # nocov start
-      stop("tna object has no sequence data ($data). ",
-           "Build the tna from sequence data, not a raw matrix.",
-           call. = FALSE)
+      stop(errorCondition(paste0(
+        "tna object has no sequence data ($data). ",
+        "Build the tna from sequence data, not a raw matrix."),
+        class = "nestimate_bad_input", call = NULL))
     } # nocov end
     df <- as.data.frame(data$data, stringsAsFactors = FALSE) # nocov start
     lbl <- attr(data$data, "labels") %||% data$labels
-    if (!is.null(lbl) && length(lbl) > 0L &&
-        (is.integer(df[[1]]) || is.numeric(df[[1]]))) {
+    if (!is.null(lbl) && length(lbl) > 0L) {
       df[] <- lapply(df, function(col) {
+        if (!is.numeric(col)) return(col)
         idx <- as.integer(col)
-        ifelse(is.na(idx) | idx < 1L | idx > length(lbl),
-               NA_character_, lbl[idx])
+        valid <- !is.na(idx) & idx >= 1L & idx <= length(lbl)
+        out <- rep(NA_character_, length(idx))
+        out[valid] <- lbl[idx[valid]]
+        out
       })
+      attr(df, "labels") <- NULL
+      attr(df, "alphabet") <- NULL
     }
     return(df) # nocov end
   }
@@ -306,25 +444,31 @@ safe_sd <- function(x) {
   }
   if (inherits(data, "netobject")) {
     if (is.null(data$data)) { # nocov start
-      stop("netobject has no sequence data ($data). ",
-           "Build the network from sequence data.",
-           call. = FALSE) # nocov end
+      stop(errorCondition(paste0(
+        "netobject has no sequence data ($data). ",
+        "Build the network from sequence data."),
+        class = "nestimate_bad_input", call = NULL)) # nocov end
     }
-    df <- as.data.frame(data$data, stringsAsFactors = FALSE)
-    lbl <- rownames(data$weights)
-    if (!is.null(lbl) && length(lbl) > 0L &&
-        (is.integer(df[[1]]) || is.numeric(df[[1]]))) {
-      df[] <- lapply(df, function(col) { # nocov start
-        idx <- as.integer(col)
-        ifelse(is.na(idx) | idx < 1L | idx > length(lbl),
-               NA_character_, lbl[idx])
-      }) # nocov end
-    }
-    return(df)
+    return(as.data.frame(data$data, stringsAsFactors = FALSE))
+  }
+  # a matrix of only 0 and 1 could hold one-hot codes or positions
+  if (is.matrix(data) && (is.numeric(data) || is.logical(data)) &&
+      all(data[!is.na(data)] %in% c(0, 1))) {
+    stop(errorCondition(paste(
+      "This matrix holds only 0 and 1, so it could hold one-hot codes or",
+      "positions. If they are positions, give them as a character matrix."),
+      class = "nestimate_bad_input", call = NULL))
   }
   ## Bare sequence matrix (character / logical) -> wide data.frame.
   if (is.matrix(data) && !is.numeric(data)) {
     return(as.data.frame(data, stringsAsFactors = FALSE))
+  }
+  # a fitted result (htest, acf, ...) is a classed list of atomic fields
+  if (is.list(data) && !is.data.frame(data) &&
+      (!is.null(oldClass(data)) || !all(vapply(data, is.atomic, logical(1L))))) {
+    stop(errorCondition(
+      "A list of sequences must be a plain list holding one vector of states per sequence.",
+      class = "nestimate_bad_input", call = NULL))
   }
   data
 }
@@ -342,12 +486,14 @@ safe_sd <- function(x) {
 .as_netobject <- function(x) {
   if (inherits(x, "netobject")) return(x)
   if (!inherits(x, "cograph_network")) {
-    stop("Expected a netobject or cograph_network.", call. = FALSE)
+    stop(errorCondition("Expected a netobject or cograph_network.",
+                        class = "nestimate_bad_input", call = NULL))
   }
 
   mat <- x$weights
   if (is.null(mat)) {
-    stop("cograph_network has no $weights matrix.", call. = FALSE)
+    stop(errorCondition("cograph_network has no $weights matrix.",
+                        class = "nestimate_bad_input", call = NULL))
   }
   if (!is.matrix(mat)) mat <- as.matrix(mat)
   if (!is.numeric(mat)) storage.mode(mat) <- "double"
@@ -370,32 +516,44 @@ safe_sd <- function(x) {
     "relative", "frequency", "co_occurrence", "attention"
   )
 
-  # Decode integer-encoded tna data -> character labels
-  # Only for sequence methods; association methods keep numeric data as-is
+  # Numeric cells alone do not identify encoded states: generic networks
+  # may store literal numeric labels. A converted tna model retains its
+  # data class/alphabet or its explicit source metadata.
   if (!is.null(raw_data)) {
+    encoded_labels <- attr(raw_data, "labels") %||% attr(raw_data, "alphabet")
+    encoded <- inherits(raw_data, "tna_seq_data") ||
+      !is.null(encoded_labels) || identical(x$meta$source, "tna")
     raw_data <- as.data.frame(raw_data, stringsAsFactors = FALSE)
-    if (is_sequence_method &&
-        (is.integer(raw_data[[1]]) || is.numeric(raw_data[[1]]))) {
+    if (is_sequence_method && encoded) {
+      labels <- encoded_labels %||% states
       raw_data[] <- lapply(raw_data, function(col) {
+        if (!is.numeric(col)) return(col)
         idx <- as.integer(col)
-        ifelse(is.na(idx) | idx < 1L | idx > length(states),
-               NA_character_, states[idx])
+        valid <- !is.na(idx) & idx >= 1L & idx <= length(labels)
+        out <- rep(NA_character_, length(idx))
+        out[valid] <- labels[idx[valid]]
+        out
       })
+      attr(raw_data, "labels") <- NULL
+      attr(raw_data, "alphabet") <- NULL
     }
   }
 
   edges <- .extract_edges_from_matrix(mat, directed = directed)
 
-  structure(list(
+  out <- structure(list(
     data = raw_data, weights = mat, nodes = nodes_df,
     edges = edges, directed = directed, method = method,
-    params = list(), scaling = NULL, threshold = 0,
+    params = x$params %||% list(), scaling = NULL, threshold = 0,
     n_nodes = length(states), n_edges = nrow(edges),
     level = NULL,
     meta = x$meta %||% list(source = "cograph", layout = NULL,
                             tna = list(method = method)),
     node_groups = x$node_groups
   ), class = c("netobject", "cograph_network"))
+  # the declaration and the columns it names travel with the data
+  if (!is.null(x$metadata)) out$metadata <- x$metadata
+  .stamp_node_fill(out)
 }
 
 
@@ -432,5 +590,73 @@ safe_sd <- function(x) {
       tna = list(method = method)
     ),
     node_groups = NULL
+  )
+}
+
+
+#' Report resamples whose network could not be estimated
+#'
+#' Resamplers catch estimator errors per draw so one degenerate draw does
+#' not abort the run; the count is reported here instead of being dropped
+#' silently.
+#' @noRd
+.warn_failed_resamples <- function(n_failed, n_total, fn,
+                                   below_threshold = FALSE) {
+  if (n_failed > 0L) {
+    # the CS verbs count an unbuilt draw as below the threshold (owner,
+    # 2026-11-06); the others leave it out of their summaries
+    outcome <- if (below_threshold) {
+      "each counts as below the correlation threshold"
+    } else if (n_failed == n_total) {
+      "are left out (all of them: the results are NA)"
+    } else {
+      "are left out"
+    }
+    warning(warningCondition(sprintf(
+      "%s: %d of %d resamples failed to estimate a network; %s.",
+      fn, n_failed, n_total, outcome),
+      class = "nestimate_resample_failed", call = NULL))
+  }
+  invisible(n_failed)
+}
+
+
+# Set `seed` for the rest of the calling function and put the session's random
+# state back when that function exits, so a `seed =` argument gives
+# reproducible draws without moving the caller's own random stream (as
+# withr::local_seed()). A session with no random state yet is left with none.
+# Limit: under RNGkind(normal.kind = "Box-Muller") R caches the second normal
+# deviate of each pair outside `.Random.seed`, and set.seed() clears that
+# cache (?Random); it cannot be saved or restored from R, so the caller's
+# next rnorm() differs from what it would have been. The default
+# "Inversion" kind has no cache and its stream is preserved exactly.
+.local_seed <- function(seed, envir = parent.frame()) {
+  had_state <- exists(".Random.seed", envir = globalenv(), inherits = FALSE)
+  old_state <- if (had_state) {
+    get(".Random.seed", envir = globalenv(), inherits = FALSE)
+  }
+  restore <- function() {
+    if (had_state) {
+      assign(".Random.seed", old_state, envir = globalenv())
+    } else if (exists(".Random.seed", envir = globalenv(), inherits = FALSE)) {
+      rm(".Random.seed", envir = globalenv())
+    }
+  }
+  do.call(on.exit, list(as.call(list(restore)), add = TRUE, after = FALSE),
+          envir = envir)
+  # seed = NULL draws from the caller's stream but still restores it
+  if (!is.null(seed)) set.seed(seed)
+  invisible(NULL)
+}
+
+# stopifnot() whose error carries a condition class (default
+# `nestimate_bad_input`) so callers and tests can catch it by class. The
+# message is stopifnot()'s own: the deparsed condition, or the name given to it.
+.assert <- function(..., class = "nestimate_bad_input") {
+  withCallingHandlers(
+    eval.parent(substitute(stopifnot(...))),
+    error = function(e) {
+      stop(errorCondition(conditionMessage(e), class = class, call = NULL))
+    }
   )
 }

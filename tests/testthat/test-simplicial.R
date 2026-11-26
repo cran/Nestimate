@@ -214,7 +214,7 @@ test_that("build_simplicial pathway from hypa works", {
     c("A", "B", "C"), c("A", "B", "C"), c("A", "B", "C"),
     c("A", "B", "D"), c("C", "B", "D"), c("C", "B", "A")
   )
-  h <- build_hypa(trajs, k = 2)
+  h <- build_hypa(trajs, order = 2)
   sc <- build_simplicial(h, type = "pathway")
   expect_s3_class(sc, "simplicial_complex")
   expect_equal(sc$type, "pathway")
@@ -516,6 +516,29 @@ test_that("q_analysis names q-vector levels in the computed order", {
   expect_equal(as.integer(qa$q_vector), c(2L, 2L, 1L))
 })
 
+test_that("q_analysis counts only simplices of dimension >= q (Atkin)", {
+  # Tetrahedron ABCD plus edges DE and EF. At q = 2 and 3 only the
+  # tetrahedron exists; at q = 1 the tetrahedron and the two edges are
+  # three components (they share vertices, i.e. 0-faces, only).
+  mat <- matrix(0, 6, 6, dimnames = list(LETTERS[1:6], LETTERS[1:6]))
+  edges <- rbind(c(1, 2), c(1, 3), c(1, 4), c(2, 3), c(2, 4), c(3, 4),
+                 c(4, 5), c(5, 6))
+  mat[edges] <- 1
+  mat[edges[, 2:1]] <- 1
+  qa <- q_analysis(build_simplicial(mat, threshold = 0.5))
+  expect_equal(names(qa$q_vector), c("q_3", "q_2", "q_1", "q_0"))
+  expect_equal(as.integer(qa$q_vector), c(1L, 1L, 3L, 1L))
+})
+
+test_that("q_analysis on disjoint edges counts every edge at q = 1 and 0", {
+  mat <- matrix(0, 6, 6, dimnames = list(LETTERS[1:6], LETTERS[1:6]))
+  edges <- rbind(c(1, 2), c(3, 4), c(5, 6))
+  mat[edges] <- 1
+  mat[edges[, 2:1]] <- 1
+  qa <- q_analysis(build_simplicial(mat, threshold = 0.5))
+  expect_equal(as.integer(qa$q_vector), c(3L, 3L))
+})
+
 test_that("q_analysis rejects non-simplicial_complex", {
   expect_error(q_analysis(list()), "simplicial_complex")
 })
@@ -525,27 +548,33 @@ test_that("q_analysis rejects non-simplicial_complex", {
 # verify_simplicial (cross-validation with igraph)
 # =========================================================================
 
-test_that("verify_simplicial matches igraph on K4", {
+test_that("verify_simplicial counts the simplices of K4 by hand", {
   skip_if_not_installed("igraph")
   mat <- .make_sc_mat()
   out <- capture.output(res <- verify_simplicial(mat))
-  expect_true(res$cliques_match)
-  expect_equal(res$n_simplices_ours, res$n_simplices_igraph)
+  # 4 vertices, 6 edges, 4 triangles, 1 tetrahedron; contractible
+  expect_identical(unname(res$f_vector), c(4L, 6L, 4L, 1L))
+  expect_identical(res$n_simplices_ours, 15L)
+  expect_identical(unname(res$betti), c(1L, 0L, 0L, 0L))
+  expect_identical(res$euler, 1L)
+  expect_true(is.logical(res$cliques_match))
 })
 
-test_that("verify_simplicial matches igraph on triangle", {
+test_that("verify_simplicial counts the simplices of a triangle by hand", {
   skip_if_not_installed("igraph")
   mat <- .make_triangle_mat()
   out <- capture.output(res <- verify_simplicial(mat))
-  expect_true(res$cliques_match)
+  # 3 vertices, 3 edges and the filled triangle
+  expect_identical(res$n_simplices_ours, 7L)
 })
 
-test_that("verify_simplicial matches igraph with threshold", {
+test_that("verify_simplicial drops an edge below the threshold", {
   skip_if_not_installed("igraph")
   mat <- .make_sc_mat()
   mat[1, 2] <- mat[2, 1] <- 0.01
   out <- capture.output(res <- verify_simplicial(mat, threshold = 0.1))
-  expect_true(res$cliques_match)
+  # K4 without A-B: 4 vertices, 5 edges, triangles ACD and BCD
+  expect_identical(res$n_simplices_ours, 11L)
 })
 
 test_that("verify_simplicial Euler-Poincare holds", {
@@ -558,11 +587,15 @@ test_that("verify_simplicial Euler-Poincare holds", {
   expect_equal(res$euler, euler_from_betti)
 })
 
-test_that("verify_simplicial on random network passes", {
+
+test_that("verify_simplicial accepts a network object like its matrix", {
   skip_if_not_installed("igraph")
   net <- .make_sc_net()
-  out <- capture.output(res <- verify_simplicial(net$weights, threshold = 0.1))
-  expect_true(res$cliques_match)
+  out <- capture.output(
+    from_net <- verify_simplicial(net, threshold = 0.1),
+    from_mat <- verify_simplicial(net$weights, threshold = 0.1)
+  )
+  expect_identical(from_net, from_mat)
 })
 
 
@@ -657,6 +690,19 @@ test_that("print.q_analysis works for fragmented graph", {
   expect_true(any(grepl("Q-Analysis", out)))
   # Should show fragmentation info since there are disconnected components
   expect_true(any(grepl("Fragments|Components", out)))
+})
+
+test_that("print.q_analysis reports the lowest fragmenting q", {
+  # Two 4-cliques sharing one edge: connected at q = 0, 1; split at q = 2
+  mat <- matrix(0, 6, 6, dimnames = list(LETTERS[1:6], LETTERS[1:6]))
+  mat[1:4, 1:4] <- 1
+  mat[3:6, 3:6] <- 1
+  diag(mat) <- 0
+  qa <- q_analysis(build_simplicial(mat))
+  expect_identical(unname(qa$q_vector[c("q_0", "q_1", "q_2", "q_3")]),
+                   c(1L, 1L, 2L, 2L))
+  out <- capture.output(print(qa))
+  expect_true(any(grepl("Fragments at q = 2 \\(1 → 2 components\\)", out)))
 })
 
 test_that("print.q_analysis returns invisibly", {
@@ -814,21 +860,18 @@ test_that("build_simplicial pathway HON with max_pathways truncates", {
 })
 
 test_that("build_simplicial pathway HYPA with max_pathways truncates", {
-  trajs <- list(
-    c("A", "B", "C"), c("A", "B", "C"), c("A", "B", "C"),
-    c("A", "B", "D"), c("C", "B", "D"), c("C", "B", "A"),
-    c("D", "A", "B"), c("D", "A", "B")
-  )
-  h <- build_hypa(trajs, k = 2)
-  n_anom <- sum(h$scores$anomaly != "normal")
-  if (n_anom > 1L) {
-    sc <- build_simplicial(h, type = "pathway", max_pathways = 1)
-    expect_s3_class(sc, "simplicial_complex")
-  } else {
-    # If only 0-1 anomalous paths, max_pathways won't truncate
-    sc <- build_simplicial(h, type = "pathway")
-    expect_s3_class(sc, "simplicial_complex")
-  }
+  # second-order memory: what follows B depends on where the path came from,
+  # so HYPA flags two over- and two under-represented pathways
+  trajs <- c(rep(list(c("A", "B", "C")), 30), rep(list(c("D", "B", "E")), 30))
+  h <- build_hypa(trajs, order = 2)
+  expect_identical(sum(h$scores$anomaly != "normal"), 4L)
+  full <- build_simplicial(h, type = "pathway")
+  one <- build_simplicial(h, type = "pathway", max_pathways = 1)
+  expect_lt(one$n_simplices, full$n_simplices)
+  # only the top pathway's simplex remains among the 2-simplices
+  tri <- Filter(function(s) length(s) == 3L, one$simplices)
+  expect_length(tri, 1L)
+  expect_setequal(one$nodes[tri[[1L]]], c("A", "B", "C"))
 })
 
 # =========================================================================
@@ -994,4 +1037,73 @@ test_that("build_simplicial pathway error message includes net_mogen", {
     build_simplicial(list(a = 1), type = "pathway"),
     "net_mogen"
   )
+})
+
+# Persistent homology truncation (2026-10-27 review) ----------------------
+
+test_that("a filled triangle leaves no H1 bar at max_dim = 1", {
+  mat <- matrix(0.5, 3, 3, dimnames = list(LETTERS[1:3], LETTERS[1:3]))
+  diag(mat) <- 0
+  ph <- persistent_homology(mat, max_dim = 1L)
+  expect_identical(sum(ph$persistence$dimension == 1L), 0L)
+})
+
+test_that("the barcode up to max_dim equals the low part of the full barcode", {
+  set.seed(20261027)
+  invisible(lapply(seq_len(10), \(r) {
+    W <- matrix(stats::rexp(49), 7)
+    W <- W / rowSums(W)
+    diag(W) <- 0
+    dimnames(W) <- list(LETTERS[1:7], LETTERS[1:7])
+    full <- persistent_homology(W, max_dim = 6L)$persistence
+    invisible(lapply(1:4, \(d) {
+      part <- persistent_homology(W, max_dim = d)$persistence
+      low <- full[full$dimension <= d, , drop = FALSE]
+      key <- \(p) sort(sprintf("%d|%.12f|%.12f", p$dimension, p$birth, p$death))
+      expect_identical(key(part), key(low))
+    }))
+  }))
+})
+
+test_that("betti_numbers warns when max_dim truncated a larger clique", {
+  k5 <- matrix(1, 5, 5, dimnames = list(LETTERS[1:5], LETTERS[1:5]))
+  diag(k5) <- 0
+  expect_warning(betti_numbers(build_simplicial(k5, max_dim = 2L)),
+                 class = "nestimate_truncated_complex")
+  expect_no_warning(b <- betti_numbers(build_simplicial(k5, max_dim = 4L)))
+  expect_equal(as.integer(b), c(1L, 0L, 0L, 0L, 0L))
+})
+
+test_that("truncation detection reads the built simplices (no exact clique search)", {
+  set.seed(1)
+  A <- matrix(stats::runif(200 * 200) < 0.8, 200)
+  A <- A & t(A)
+  diag(A) <- FALSE
+  elapsed <- system.time(sc <- build_simplicial(A * 1, max_dim = 0L))[["elapsed"]]
+  expect_true(sc$truncated)
+  expect_lt(elapsed, 2)
+  # an empty graph cannot be truncated at max_dim = 0
+  expect_false(build_simplicial(matrix(0, 4, 4), max_dim = 0L)$truncated)
+})
+
+test_that("the PH truncation warning respects max_scale", {
+  d <- matrix(1, 3, 3)
+  diag(d) <- 0
+  sc <- build_simplicial(d, type = "vr", max_dim = 1L)
+  # within scale 0.5 there are no edges at all: nothing is truncated there
+  expect_no_warning(persistent_homology(sc, max_dim = 1L, max_scale = 0.5))
+  expect_warning(persistent_homology(sc, max_dim = 1L),
+                 class = "nestimate_truncated_complex")
+})
+
+test_that("verify_simplicial prints only through its print method", {
+  skip_if_not_installed("igraph")
+  mat <- .make_sc_mat()
+  expect_silent(res <- verify_simplicial(mat))
+  expect_s3_class(res, "net_simplicial_check")
+  expect_true(res$euler_matches)
+  out <- capture.output(print(res))
+  expect_length(out, 3L)
+  expect_match(out[1], "Cliques:  MATCH")
+  expect_match(out[3], "VERIFIED")
 })

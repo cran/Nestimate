@@ -2,18 +2,28 @@
 % Please edit documentation in R/estimator_registry.R
 \name{remove_estimator}
 \alias{remove_estimator}
-\title{Remove a Registered Estimator}
+\title{Remove a registered estimator}
 \usage{
 remove_estimator(name)
 }
 \arguments{
-\item{name}{Character. Name of the estimator to remove.}
+\item{name}{The registered name of the estimator to remove, a single
+string.}
 }
 \value{
-Invisible \code{NULL}.
+\code{NULL}, invisibly. The entry is removed from the registry as a
+side effect.
 }
 \description{
-Remove a network estimator from the registry.
+\code{remove_estimator()} takes an estimator out of the registry, so
+\code{\link[=build_network]{build_network()}} no longer finds it by name. Built-ins can be removed
+too; they come back when the package is loaded again. A name that is not
+registered raises an error.
+}
+\note{
+The \pkg{idiographic} package exports a function with the same
+name. With both packages attached, the one attached last masks the
+other; write \code{Nestimate::remove_estimator()} to call this one.
 }
 \examples{
 register_estimator("test_est", function(data, ...) diag(3),

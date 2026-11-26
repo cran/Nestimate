@@ -8,7 +8,7 @@
 \alias{set_state_colors.mcml}
 \alias{set_state_colors.netobject_group}
 \alias{state_colors<-}
-\title{Set the state colours carried by a network object}
+\title{Set the state colours of a network object}
 \usage{
 set_state_colors(x, colors)
 
@@ -25,29 +25,57 @@ set_state_colors(x, colors)
 state_colors(x) <- value
 }
 \arguments{
-\item{x}{A \code{netobject}, \code{netobject_group}, \code{mcml} or
-\code{htna}.}
+\item{x}{A \code{netobject}, \code{netobject_group}, \code{mcml} or \code{htna}; any other
+object raises an error.}
 
-\item{colors}{A named character vector of colours, e.g.
-\code{c(plan = "#0072B2", monitor = "#D55E00")}. Names are states, and for
-an \code{mcml} may also be cluster names. Names the object does not carry
-are dropped with a message, so one project-wide palette can be attached to
-every object. States you do not name keep the default Okabe-Ito colour.
-\code{NULL} removes a palette set earlier.}
+\item{colors}{The palette: a named character vector of colours, such as
+\code{c(plan = "#0072B2", monitor = "#D55E00")}. Names are states (for a
+network built with \code{labels}, the labels it draws), and for an
+\code{mcml} may also be cluster names. A name the object does not carry is
+reported in a message and draws nothing, so one project-wide palette can
+be attached to every object. States left unnamed are dealt the
+Okabe-Ito colours the palette does not already use, in the object's
+state order (recycled when there are more such states than colours).
+The palette replaces any palette set earlier, and \code{NULL} removes it. An
+unnamed vector raises an error.}
 
 \item{value}{The palette, as for \code{colors}, in the replacement form
 \code{state_colors(x) <- value}.}
 }
 \value{
-\code{x}, with the palette stored in \code{x$state_colors} and, for
-an object carrying \code{$nodes}, mirrored into
-\code{x$meta$splot$defaults$node_fill} in node order so
-\code{cograph::splot()} honours it. The class is unchanged.
+\code{x} with the palette stored on it; the class is unchanged.
+\code{\link[=state_colors]{state_colors()}} shows the colours it resolves to. For a \code{netobject} or
+\code{htna}, the palette is also written, in node order, into the
+\code{meta$splot} producer contract (\code{defaults$node_fill}), so
+\code{cograph::splot()} draws the same colours without being passed any. A
+\code{netobject_group} stores the palette on the group and on each member
+network, so a member drawn on its own carries it too.
 }
 \description{
-Attaches a palette to the object so every figure drawn from it uses the same
-colours: \code{\link{sequence_plot}}, \code{\link{distribution_plot}},
-\code{\link{plot_state_frequencies}} and \code{cograph::splot()}.
+\code{set_state_colors()} attaches a palette to a network object, so every
+figure drawn from it uses the same colours. \code{state_colors(x) <- value} is
+the replacement form, and \code{\link[=state_colors]{state_colors()}} reads back the colours in use.
+
+One rule holds for colours across the package:
+\itemize{
+\item With no colours set, the states are drawn in the Okabe-Ito colours,
+dealt in the alphabetical order of the states, so a state has the same
+colour in every figure whatever the order of the network's nodes.
+\item A palette set here replaces those colours for the states it names.
+\item Objects computed from the network carry its colours: groups and their
+members, \code{\link[=build_clusters]{build_clusters()}}, \code{\link[=build_mmm]{build_mmm()}} and the networks
+\code{\link[=build_network]{build_network()}} and \code{\link[=cluster_network]{cluster_network()}} build from them,
+\code{\link[=bootstrap_network]{bootstrap_network()}}, \code{\link[=certainty]{certainty()}}, \code{\link[=permutation]{permutation()}},
+\code{\link[=bayes_compare]{bayes_compare()}}, \code{\link[=net_edge_betweenness]{net_edge_betweenness()}}, \code{\link[=entropy_network]{entropy_network()}},
+\code{\link[=net_prune]{net_prune()}}, \code{\link[=stability_landscape]{stability_landscape()}}, \code{\link[=landscape_trend]{landscape_trend()}} and
+\code{\link[=landscape_surface]{landscape_surface()}}. A cluster or group that lacks a state keeps the
+colours of the others.
+\item Every figure that colours states follows them: \code{\link[=sequence_plot]{sequence_plot()}},
+\code{\link[=distribution_plot]{distribution_plot()}}, \code{\link[=plot_state_frequencies]{plot_state_frequencies()}}, the \code{plot()}
+methods of \code{\link[=stability_landscape]{stability_landscape()}} and \code{\link[=landscape_trend]{landscape_trend()}}, and
+\code{cograph::splot()} (through the network's \code{meta$splot} contract).
+\item \verb{state_colors =} on one of those figures changes that figure only.
+}
 }
 \examples{
 net <- build_network(group_regulation_long, method = "relative",

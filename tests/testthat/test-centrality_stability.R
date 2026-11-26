@@ -66,7 +66,8 @@ test_that("centrality.netobject returns correct directed defaults (L163-177)", {
     V3 = c("C","A","C","B","A","C")
   )
   net <- build_network(seqs, method = "relative")
-  c1 <- net_centrality(net)
+  # every state is visited in turn, so Diffusion is constant and warns
+  c1 <- expect_warnings_of_class(net_centrality(net), "nestimate_constant_measure")
   expect_true(is.data.frame(c1))
   expect_s3_class(c1, "net_centrality")
   expect_equal(nrow(c1), 3)
@@ -74,7 +75,8 @@ test_that("centrality.netobject returns correct directed defaults (L163-177)", {
   expect_identical(setdiff(names(c1), "state"),
                    c("InStrength", "Betweenness", "Diffusion"))
   # measures = "all" expands to every built-in measure
-  c_all <- net_centrality(net, measures = "all")
+  c_all <- expect_warnings_of_class(net_centrality(net, measures = "all"),
+                                   "nestimate_constant_measure")
   expect_true(all(c("InStrength", "OutStrength", "Betweenness",
                     "BetweennessRSP", "Diffusion", "Clustering") %in%
                     names(c_all)))
@@ -94,7 +96,7 @@ test_that("centrality.netobject returns correct undirected defaults (L163-177)",
                     names(net_centrality(net_ud, measures = "all"))))
 })
 
-test_that("centrality.netobject_group returns list of data frames (L185-188)", {
+test_that("centrality of a netobject_group is one data frame with a group column", {
   seqs <- data.frame(
     V1 = c("A","B","A","C","B","A"),
     V2 = c("B","C","B","A","C","B"),
@@ -102,11 +104,30 @@ test_that("centrality.netobject_group returns list of data frames (L185-188)", {
     grp = c("X","X","X","Y","Y","Y")
   )
   nets <- build_network(seqs, method = "relative", group = "grp")
-  c3 <- net_centrality(nets)
-  expect_true(is.list(c3))
+  c3 <- expect_warnings_of_class(net_centrality(nets), "nestimate_constant_measure")
   expect_s3_class(c3, "net_centrality_group")
-  expect_equal(length(c3), 2)
-  expect_true(all(vapply(c3, is.data.frame, logical(1))))
+  expect_s3_class(c3, "data.frame")
+  expect_identical(names(c3)[1:2], c("group", "state"))
+  expect_identical(unique(c3$group), c("X", "Y"))
+  # invariant: each network's rows are that network's own centralities
+  one <- suppressWarnings(suppressMessages(net_centrality(nets[["X"]])))
+  x_rows <- subset(c3, group == "X")
+  expect_equal(x_rows$Betweenness, one$Betweenness)
+  expect_identical(x_rows$state, as.character(one$state))
+  # wide holds the same numbers, one row per state
+  wide <- suppressWarnings(suppressMessages(
+    net_centrality(nets, format = "wide")))
+  expect_identical(nrow(wide), length(unique(c3$state)))
+  expect_equal(wide$Betweenness_Y[match(subset(c3, group == "Y")$state,
+                                        wide$state)],
+               subset(c3, group == "Y")$Betweenness)
+  expect_identical(class(summary(c3)), "data.frame")
+  # a subset is a plain data frame, which plots as one network's table
+  x_only <- subset(c3, group == "X")
+  expect_identical(class(x_only), "data.frame")
+  expect_identical(class(head(c3, 2)), "data.frame")
+  shown <- capture.output(print(c3))
+  expect_match(shown[1L], "Centralities of 2 networks \\(X, Y\\)")
 })
 
 test_that(".betweenness returns zeros for n < 3 (L53)", {
@@ -150,9 +171,9 @@ test_that("net_centrality plots work for single and grouped outputs", {
     grp = c("X","X","X","Y","Y","Y")
   )
   net <- build_network(seqs[1:3], method = "relative")
-  cent <- suppressMessages(net_centrality(
+  cent <- expect_warnings_of_class(suppressMessages(net_centrality(
     net, measures = c("InStrength", "OutStrength", "Diffusion")
-  ))
+  )), "nestimate_constant_measure")
   expect_s3_class(plot(cent), "ggplot")
   expect_s3_class(plot(cent, type = "line"), "ggplot")
   expect_s3_class(plot(cent, type = "profile"), "ggplot")  # back-compat alias
@@ -160,9 +181,9 @@ test_that("net_centrality plots work for single and grouped outputs", {
   expect_s3_class(plot(cent, type = "bar", drop_zero = TRUE), "ggplot")
 
   nets <- build_network(seqs, method = "relative", group = "grp")
-  cents <- suppressMessages(net_centrality(
+  cents <- expect_warnings_of_class(suppressMessages(net_centrality(
     nets, measures = c("InStrength", "OutStrength", "Diffusion")
-  ))
+  )), "nestimate_constant_measure")
   expect_s3_class(plot(cents), "ggplot")
   expect_s3_class(plot(cents, type = "line"), "ggplot")
   expect_s3_class(plot(cents, type = "profile"), "ggplot")  # back-compat alias
@@ -250,4 +271,307 @@ test_that("centrality_stability default is the trio and accepts measures = 'all'
   expect_true(all(c("OutStrength", "InStrength", "Closeness", "Betweenness",
                     "BetweennessRSP", "Diffusion", "Clustering") %in%
                     s_all$measures))
+})
+
+
+# ---- undefined correlations count against the certainty ----
+
+test_that(".calculate_cs counts an undefined correlation as below threshold", {
+  corr_mat <- cbind(rep(1, 20L), c(rep(1, 18L), NA, NA))
+  # second column: 18 of 20 reach it, .90 < .95; the NAs stay in the denominator
+  expect_equal(
+    Nestimate:::.calculate_cs(corr_mat, 0.7, 0.95, drop_prop = c(0.1, 0.5)), 0.1
+  )
+  expect_equal(
+    Nestimate:::.calculate_cs(cbind(rep(NA_real_, 5L)), 0.7, 0.95, drop_prop = 0.1), 0
+  )
+})
+
+# Ten A-B-C-A cycles and one A-B. Every subset without the A-B has equal
+# in-strengths, so its correlation is undefined; every subset with it correlates
+# 1 with the original. Dropping half keeps 6 of 11, so the A-B is kept in 6 draws
+# of 11: about .55 of draws reach the threshold, far below .95, and the
+# CS-coefficient is 0. Leaving the undefined draws out made it 1 of 1, CS .5.
+.cs_undefined_data <- function() {
+  rbind(
+    data.frame(T1 = rep("A", 10L), T2 = "B", T3 = "C", T4 = "A"),
+    data.frame(T1 = "A", T2 = "B", T3 = NA_character_, T4 = NA_character_)
+  )
+}
+
+test_that("centrality_stability counts subsets with a constant measure", {
+  net <- build_network(.cs_undefined_data(), method = "frequency")
+  cs <- centrality_stability(net, measures = "InStrength", iter = 50L,
+                             drop_prop = 0.5, seed = 1)
+  expect_true(anyNA(cs$correlations$InStrength))
+  expect_equal(unname(cs$cs[["InStrength"]]), 0)
+  # the table reports the share the coefficient used, about 6/11 here
+  expect_equal(summary(cs)$prop_above,
+               mean(!is.na(cs$correlations$InStrength)))
+  expect_lt(abs(summary(cs)$prop_above - 6 / 11), 0.2)
+})
+
+test_that("CS is the largest passing proportion, whatever the order", {
+  # Columns pass, fail, pass: proportions 0.5 and 0.1 pass, so CS = 0.5
+  corr_mat <- cbind(rep(0.9, 4), rep(0.2, 4), rep(0.9, 4))
+  expect_equal(.calculate_cs(corr_mat, threshold = 0.7, certainty = 0.95,
+                             drop_prop = c(0.5, 0.9, 0.1)), 0.5)
+  # same draws, sorted proportions: same CS
+  expect_equal(.calculate_cs(corr_mat[, c(3, 1, 2)], threshold = 0.7,
+                             certainty = 0.95, drop_prop = c(0.1, 0.5, 0.9)),
+               0.5)
+})
+
+test_that("a measure constant up to rounding is dropped, not correlated", {
+  # OutStrength of a relative network with loops is 1 for every state up to
+  # ~1e-16: it has no variance to correlate.
+  net <- build_network(group_regulation_long, method = "relative",
+                       action = "Action", actor = "Actor", time = "Time")
+  expect_true(.is_constant_vector(c(1, 1 - 1.1e-16, 1)))
+  expect_false(.is_constant_vector(c(1, 1.001, 1)))
+  st <- centrality_stability(net, measures = c("InStrength", "OutStrength"),
+                             loops = TRUE, iter = 5L, drop_prop = 0.5,
+                             seed = 1)
+  expect_identical(names(st$cs), "InStrength")
+})
+
+
+# ---- actor: whole actors are dropped ----
+
+# Every actor holds the same three sequences, so a subset of whole actors
+# gives the full network exactly, and a subset of single sequences does not.
+.cs_identical_actors <- function(n_actor = 6L) {
+  one <- data.frame(
+    T1 = c("A", "B", "C"), T2 = c("B", "C", "A"), T3 = c("C", "A", "D"),
+    T4 = c("D", "D", "B"), T5 = c("A", "C", "C"), T6 = c("C", "B", "A"),
+    stringsAsFactors = FALSE)
+  seqs <- do.call(rbind, replicate(n_actor, one, simplify = FALSE))
+  seqs$student <- rep(paste0("s", seq_len(n_actor)), each = nrow(one))
+  seqs$session <- paste0("c", seq_len(nrow(seqs)))
+  seqs
+}
+
+.cs_actor_net <- function(...) {
+  build_network(.cs_identical_actors(...), method = "relative",
+                state_cols = paste0("T", 1:6))
+}
+
+test_that("actor drops whole actors: identical actors reproduce the network", {
+  net <- .cs_actor_net()
+  by_actor <- centrality_stability(net, measures = "InStrength", iter = 30L,
+                                   drop_prop = c(0.3, 0.5), seed = 1,
+                                   actor = "student")
+  by_sequence <- centrality_stability(net, measures = "InStrength",
+                                      iter = 30L, drop_prop = c(0.3, 0.5),
+                                      seed = 1)
+  expect_equal(as.vector(by_actor$correlations$InStrength), rep(1, 60))
+  expect_true(any(by_sequence$correlations$InStrength < 1 - 1e-8))
+  expect_equal(unname(by_actor$cs), 0.5)
+  expect_identical(by_actor$actor, "student")
+  expect_identical(by_actor$n_actors, 6L)
+  expect_output(print(by_actor), "whole actors \\(student, 6 actors\\)")
+})
+
+test_that("one sequence per actor gives the result of actor = NULL", {
+  net <- .cs_actor_net()
+  by_actor <- centrality_stability(net, measures = "InStrength", iter = 20L,
+                                   drop_prop = c(0.2, 0.5), seed = 3,
+                                   actor = "session")
+  plain <- centrality_stability(net, measures = "InStrength", iter = 20L,
+                                drop_prop = c(0.2, 0.5), seed = 3)
+  expect_identical(by_actor$correlations, plain$correlations)
+  expect_identical(by_actor$cs, plain$cs)
+  # without actor the result carries no actor fields
+  expect_false(any(c("actor", "n_actors") %in% names(plain)))
+})
+
+test_that("actor units sum the sequences of each actor", {
+  net <- .cs_actor_net(4L)
+  per_sequence <- .precompute_per_sequence(
+    .resampling_transition_data(net$data, net$metadata, net$params),
+    "relative", net$params, net$nodes$label)
+  units <- .actor_count_units(net, per_sequence, "student")
+  expect_identical(nrow(units), 4L)
+  expect_equal(colSums(units), colSums(per_sequence))
+  expect_equal(unname(units[1L, ]), unname(colSums(per_sequence[1:3, ])))
+  expect_identical(.actor_count_units(net, per_sequence, NULL), per_sequence)
+})
+
+test_that("actor errors are classed", {
+  net <- .cs_actor_net()
+  expect_error(centrality_stability(net, iter = 5L, actor = "nobody"),
+               class = "nestimate_actor_missing")
+  expect_error(centrality_stability(net, iter = 5L, actor = 1L),
+               class = "nestimate_bad_actor")
+  one <- .cs_identical_actors()
+  one$student <- "s1"
+  one_net <- build_network(one, method = "relative",
+                           state_cols = paste0("T", 1:6))
+  expect_error(centrality_stability(one_net, iter = 5L, actor = "student"),
+               class = "nestimate_bad_actor")
+  set.seed(5)
+  df <- as.data.frame(matrix(rpois(100 * 5, 10), nrow = 100))
+  colnames(df) <- paste0("V", 1:5)
+  expect_error(
+    centrality_stability(build_network(df, method = "cor"), iter = 5L,
+                         actor = "V1"),
+    class = "nestimate_actor_unsupported")
+})
+
+test_that("with actor, a proportion that drops no actor is not run", {
+  net <- .cs_actor_net(6L)
+  expect_warning(
+    cs <- centrality_stability(net, measures = "InStrength", iter = 10L,
+                               drop_prop = c(0.1, 0.5, 0.9), seed = 1,
+                               actor = "student"),
+    class = "nestimate_drop_prop_skipped")
+  corr <- cs$correlations$InStrength
+  expect_true(all(is.na(corr[, 1L])))      # floor(6 * 0.1) = 0 actors
+  expect_equal(corr[, 2L], rep(1, 10))     # 3 actors remain
+  expect_equal(corr[, 3L], rep(1, 10))     # 1 actor remains: still run
+  expect_equal(unname(cs$cs), 0.9)
+})
+
+# A network built with `level` stores already-decomposed data without its id
+# column, so no resample can be decomposed again: the resampling verbs refuse
+# it instead of returning NaN, p = 1 and CS = 0 from draws that all failed.
+test_that("resampling verbs refuse a network built with level", {
+  .local_seed(2)
+  person <- rep(1:30, each = 6)
+  shared <- stats::rnorm(30)[person]
+  values <- data.frame(person, a = shared + stats::rnorm(180),
+                       b = shared + stats::rnorm(180), c = stats::rnorm(180))
+  within <- build_network(values, method = "cor",
+                          params = list(id = "person"), level = "within")
+  expect_error(bootstrap_network(within, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+  expect_error(centrality_stability(within, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+  expect_error(casedrop_reliability(within, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+  expect_error(network_reliability(within, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+})
+
+# mgm returns its per-variable category counts under the same name, `level`,
+# which used to replace the decomposition and let the refusal pass.
+test_that("an mgm network built with level keeps the decomposition", {
+  skip_if_not_installed("glmnet")
+  .local_seed(2)
+  person <- rep(1:30, each = 6)
+  shared <- stats::rnorm(30)[person]
+  values <- data.frame(person, a = shared + stats::rnorm(180),
+                       b = shared + stats::rnorm(180), c = stats::rnorm(180))
+  within <- build_network(values, method = "mgm", actor = "person",
+                          level = "within")
+  expect_identical(within$level, "within")
+  expect_error(bootstrap_network(within, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+  expect_error(centrality_stability(within, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+  expect_error(casedrop_reliability(within, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+  expect_error(network_reliability(within, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+  both <- build_network(values, method = "mgm", actor = "person",
+                        level = "both")
+  expect_identical(both$between$level, "between")
+  expect_identical(both$within$level, "within")
+  # without a decomposition the category counts stay where they were
+  pooled <- build_network(values, method = "mgm", metadata_cols = "person")
+  expect_equal(unname(pooled$level), c(1, 1, 1))
+})
+
+# A sequence network with no observed transition gives all-zero resamples;
+# the resampling verbs refuse it, as transition_entropy() and the
+# landscapes do.
+test_that("resampling verbs refuse a network with no observed transition", {
+  lone <- build_network(data.frame(T1 = c("A", "B", "C", "A"),
+                                   T2 = NA_character_), method = "relative")
+  expect_error(bootstrap_network(lone, iter = 5, seed = 1),
+               class = "nestimate_no_transition")
+  expect_error(permutation(lone, lone, iter = 5, seed = 1),
+               class = "nestimate_no_transition")
+  expect_error(network_reliability(lone, iter = 5, seed = 1),
+               class = "nestimate_no_transition")
+})
+
+# The refusal covers every sequence method on every verb: attention, ngram,
+# gap and reverse networks are resampled by refitting and used to pass it,
+# returning zero-width intervals, undefined reliability and p = 1.
+test_that("refitted sequence networks with no transition are refused too", {
+  lone <- data.frame(T1 = rep(c("A", "B"), 4), T2 = NA_character_,
+                     half = rep(c("x", "y"), each = 4))
+  refused <- function(method) {
+    net <- build_network(lone, method = method, state_cols = c("T1", "T2"))
+    grouped <- build_network(lone, method = method,
+                             state_cols = c("T1", "T2"), group = "half")
+    expect_error(bootstrap_network(net, iter = 3, seed = 1),
+                 class = "nestimate_no_transition")
+    expect_error(network_reliability(net, iter = 3, seed = 1),
+                 class = "nestimate_no_transition")
+    expect_error(permutation(net, net, iter = 3, seed = 1),
+                 class = "nestimate_no_transition")
+    expect_error(compare_networks(net, net, test = "permutation", iter = 3,
+                                  seed = 1),
+                 class = "nestimate_no_transition")
+    expect_error(bootstrap_network(grouped, iter = 3, seed = 1),
+                 class = "nestimate_no_transition")
+    expect_error(network_reliability(grouped, iter = 3, seed = 1),
+                 class = "nestimate_no_transition")
+    expect_error(permutation(grouped, iter = 3, seed = 1),
+                 class = "nestimate_no_transition")
+  }
+  invisible(lapply(c("attention", "ngram", "gap", "reverse"), refused))
+})
+
+test_that("a refitted sequence network with transitions is still resampled", {
+  seen <- data.frame(T1 = c("A", "B", "A", "B", "A", "B"),
+                     T2 = c("B", "A", "B", "B", "A", "A"),
+                     T3 = c("A", "A", "B", "A", "B", "B"))
+  net <- build_network(seen, method = "attention")
+  boot <- bootstrap_network(net, iter = 5, seed = 1)
+  expect_true(inherits(boot, "net_bootstrap"))
+  expect_true(any(boot$summary$sd > 0))
+  expect_true(inherits(network_reliability(net, iter = 5, seed = 1),
+                       "net_reliability"))
+  expect_true(inherits(permutation(net, net, iter = 5, seed = 1),
+                       "net_permutation"))
+})
+
+# level = "both" returns a netobject_ml, neither a netobject nor a group:
+# network_reliability() named the wrong reason (its type gate) for it.
+test_that("network_reliability() names the level of a two-level fit", {
+  .local_seed(2)
+  person <- rep(1:30, each = 6)
+  shared <- stats::rnorm(30)[person]
+  values <- data.frame(person, a = shared + stats::rnorm(180),
+                       b = shared + stats::rnorm(180), c = stats::rnorm(180))
+  both <- build_network(values, method = "cor",
+                        params = list(id = "person"), level = "both")
+  expect_error(network_reliability(both, iter = 5, seed = 1),
+               class = "nestimate_multilevel_resampling")
+  expect_error(network_reliability(list(1), iter = 5, seed = 1),
+               class = "nestimate_bad_input")
+})
+
+test_that("a wide grouped centrality keeps each network's states on the way back", {
+  seqs <- data.frame(V1 = c("A", "B", "A", "C", "B", "A"),
+                     V2 = c("B", "C", "B", "A", "C", "B"),
+                     V3 = c("C", "A", "C", "B", "A", "C"),
+                     grp = c("X", "X", "X", "Y", "Y", "Y"))
+  nets <- build_network(seqs, method = "relative", group = "grp")
+  # a measure that is NA for one state, so that state has no value at all
+  odd <- function(mat) {
+    v <- rowSums(mat)
+    v[1L] <- NA
+    list(Odd = stats::setNames(v, rownames(mat)))
+  }
+  long <- suppressWarnings(suppressMessages(
+    net_centrality(nets, measures = "Odd", centrality_fn = odd)))
+  wide <- suppressWarnings(suppressMessages(
+    net_centrality(nets, measures = "Odd", centrality_fn = odd,
+                   format = "wide")))
+  expect_true(anyNA(summary(long)$Odd))
+  expect_equal(Nestimate:::.centrality_long(wide), summary(long))
 })

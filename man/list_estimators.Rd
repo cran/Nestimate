@@ -2,16 +2,26 @@
 % Please edit documentation in R/estimator_registry.R
 \name{list_estimators}
 \alias{list_estimators}
-\title{List All Registered Estimators}
+\title{List the registered estimators}
 \usage{
 list_estimators()
 }
 \value{
-A data frame with columns \code{name}, \code{description},
-\code{directed}.
+A data frame with one row per registered estimator, sorted by
+name, and columns \code{name}, \code{description} and \code{directed} (\code{TRUE} for
+directed networks). With an empty registry it has no rows.
 }
 \description{
-Return a data frame summarising all registered network estimators.
+\code{list_estimators()} returns the estimators \code{\link[=build_network]{build_network()}} can call by
+name: the fifteen built-ins and any added with
+\code{\link[=register_estimator]{register_estimator()}}. Aliases such as
+\code{"tna"} or \code{"ebicglasso"} are not listed; the \emph{Estimators} section of
+\code{\link[=build_network]{build_network()}} gives them.
+}
+\note{
+The \pkg{idiographic} package exports a function with the same
+name. With both packages attached, the one attached last masks the
+other; write \code{Nestimate::list_estimators()} to call this one.
 }
 \examples{
 list_estimators()

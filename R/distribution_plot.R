@@ -3,90 +3,126 @@
 # Companion to sequence_plot(). Optional grouping + ncol/nrow facet grid.
 # ==============================================================================
 
-#' State Distribution Plot Over Time
+#' Draw a state distribution plot
 #'
-#' Draws how state proportions (or counts) evolve across time points. For
-#' each time column, tabulates how many sequences are in each state and
-#' renders the result as a stacked area (default) or stacked bar chart.
-#' Accepts the same inputs as \code{\link{sequence_plot}}.
+#' @description
+#' `distribution_plot()` draws how the states are distributed at each time
+#' point: for every position column it counts the sequences in each state
+#' and stacks the shares (or counts) as areas (default) or bars. It takes the
+#' same inputs as [sequence_plot()] (wide sequences, networks built from
+#' sequences, clusterings, mixture fits and `tna` models), draws one panel
+#' per group or cluster, and is the figure `sequence_plot(type =
+#' "distribution")` draws.
 #'
-#' @param x Wide-format sequence data. Accepts the same inputs as
-#'   \code{\link{sequence_plot}}: \code{data.frame}, \code{matrix},
-#'   \code{netobject}, \code{net_clustering}, \code{netobject_group},
-#'   \code{net_mmm}, or \code{tna}. When clustering info is available,
-#'   one panel is drawn per cluster.
-#' @param group Optional grouping vector (length \code{nrow(x)}) producing
-#'   one panel per group. \code{NULL} (default) falls back to the cluster
-#'   assignments carried by a \code{net_clustering} / \code{net_mmm} /
-#'   \code{netobject_group} input; supplying \code{group} overrides them.
-#' @param scale \code{"proportion"} (default) divides each column by its
-#'   total so bands fill 0..1. \code{"count"} keeps raw counts.
-#' @param geom \code{"area"} (default) draws stacked polygons;
-#'   \code{"bar"} draws stacked bars.
-#' @param na If \code{TRUE} (default), \code{NA} cells are shown as an
-#'   extra band coloured \code{na_color}.
-#' @param trim Optional time-axis truncation, to stop a few long
-#'   sequences from stretching the plot. \code{NULL} (default) keeps the
-#'   full width. A fraction in \code{(0, 1)} drops everything past that
-#'   quantile of sequence lengths (e.g. \code{trim = 0.95}); a value
-#'   \code{>= 1} is an absolute cut (\code{trim = 50} keeps the first 50
-#'   time points). See \code{\link{sequence_plot}}.
-#' @param trim_clusterwise Grouped plots only, fractional \code{trim}
-#'   only. \code{FALSE} (default) uses one pooled cutoff for every panel
-#'   so the time axes stay aligned; \code{TRUE} crops each group to its
-#'   own length quantile (panels can differ in width). See
-#'   \code{\link{sequence_plot}}.
-#' @param state_colors Colours for the state fills. Either an unnamed
-#'   vector, one colour per state in level order, or a named lookup
-#'   (\code{c(plan = "#0072B2")}) where only the states you name are
-#'   overridden and the rest keep the default Okabe-Ito palette. Names this
-#'   plot does not draw are dropped with a message, so one palette can be
-#'   reused across figures.
-#' @param na_color Colour for the \code{NA} band. Default \code{"grey90"}.
-#' @param frame \code{FALSE} (default) draws no panel box; \code{TRUE} draws
-#'   a box around each panel.
-#' @param width,height Optional device dimensions. See
-#'   \code{\link{sequence_plot}}.
-#' @param main Plot title.
-#' @param show_n Append \code{"(n = N)"} (per-group when grouped) to the
-#'   title.
-#' @param time_label X-axis label.
-#' @param xlab Alias for \code{time_label}.
-#' @param y_label Y-axis label. Defaults to \code{"Proportion"} or
-#'   \code{"Count"} based on \code{scale}.
-#' @param ylab Alias for \code{y_label}.
-#' @param tick Show every Nth x-axis label. \code{NULL} = auto.
-#' @param ncol,nrow Facet grid dimensions. \code{NULL} = auto:
-#'   \code{ncol = ceiling(sqrt(G))}, \code{nrow = ceiling(G / ncol)}.
-#'   Ignored when \code{combined = FALSE}.
-#' @param combined When \code{TRUE} (default), groups are arranged on one
-#'   figure via \code{graphics::layout()}. When \code{FALSE}, each group
-#'   is drawn on its own page (one full-size figure per group, with its
-#'   own legend). Useful when you want each group at full size in knitr
-#'   (\code{fig.show = "asis"}) or to save each as a separate file.
-#'   Single-group calls (\code{G == 1}) ignore this argument.
-#' @param legend Legend position: \code{"right"} (default),
-#'   \code{"bottom"}, or \code{"none"}.
-#' @param legend_size Legend text size. \code{NULL} (default) auto-scales
-#'   from device width (clamped to \code{[0.65, 1.2]}).
-#' @param legend_title Optional legend title.
-#' @param legend_ncol Number of legend columns.
-#' @param legend_border Swatch border colour.
-#' @param legend_bty \code{"n"} (borderless) or \code{"o"} (boxed).
+#' The plot shows the composition of the sample at each time point, not how
+#' individual sequences move: the same bands can come from sequences that
+#' stay in one state or from sequences that change state at every step. Look
+#' at single sequences with [sequence_plot()] and at the transitions with
+#' [build_tna()]. Missing cells form their own band by default (`na`), so
+#' sequences that end early stay visible instead of inflating the other
+#' shares.
+#'
+#' @param x The sequences: a wide data frame or matrix (one row per
+#'   sequence, one column per time point), a `netobject` built from
+#'   sequences, a `netobject_group`, a `net_clustering`, a `net_mmm` or a
+#'   `tna` model. A clustering, a mixture fit or a `netobject_group` gives
+#'   one panel per cluster or group. A one-hot or association network, and
+#'   a frame or matrix holding only 0 and 1 (unless `cols` declares a
+#'   frame's columns as positions), raise an error of class
+#'   `nestimate_bad_input`.
+#' @param group A vector of one group label per sequence (length
+#'   `nrow(x)`), drawing one panel per group in the order of its factor
+#'   levels (sorted for a character or numeric vector). `NULL` (default)
+#'   uses the cluster assignments carried by a `net_clustering`, `net_mmm`
+#'   or `netobject_group`; a `group` given overrides them. Panels are
+#'   titled `"Cluster <label>"`, whatever the grouping.
+#' @param scale What the y-axis shows: `"proportion"` (default) divides
+#'   each time point by its total, so the bands fill 0 to 1; `"count"`
+#'   keeps the counts, and the axis reaches the tallest stack.
+#' @param geom How the bands are drawn: `"area"` (default) as stacked
+#'   polygons, `"bar"` as stacked bars.
+#' @param na Whether missing cells are drawn as an extra band coloured
+#'   `na_color`. Default `TRUE`. With `FALSE` they are left out, and the
+#'   proportions are shares of the observed states at each time point.
+#' @param trim Cuts the time axis (one number) or the time axis and the
+#'   rows (two numbers); `NA` on either leaves that axis alone. Default
+#'   `NULL` (no cut). The first number: a fraction in (0, 1) keeps the
+#'   busiest time points that together hold that share of the observed
+#'   states, wherever they sit, and the kept ones close up under their own
+#'   labels (`trim = 0.95`); a value of 1 or more keeps the first that many
+#'   time points (`trim = 50`). The second number ends each sequence earlier
+#'   before the proportions are taken: a count keeps its first that many
+#'   observed states, a fraction its first share of them (`trim = c(0.9,
+#'   0.9)`); no sequence is removed.
+#' @param trim_clusterwise For grouped plots with a fractional `trim`:
+#'   `FALSE` (default) chooses one set of time points over all sequences, so
+#'   every panel has the same time axis; `TRUE` chooses them within each
+#'   group, so panels can differ in width.
+#' @param state_colors Colours for the state bands: an unnamed vector, one
+#'   colour per state in sorted state order, or a named vector such as
+#'   `c(plan = "#0072B2")`, where only the named states change and the rest
+#'   keep the Okabe-Ito defaults. Names this plot does not draw are dropped
+#'   with a message, so one palette can serve several figures. `NULL`
+#'   (default) uses the palette stored on `x` with [set_state_colors()], or
+#'   the Okabe-Ito palette.
+#' @param na_color The colour of the missing-cell band. Default `"grey90"`.
+#' @param frame Whether to draw a box around each panel, and axis lines.
+#'   Default `FALSE`.
+#' @param width,height Size of a new graphics device, in inches, opened
+#'   only in an interactive session (the other dimension defaults to 7).
+#'   Default `NULL` (draw on the current device).
+#' @param main The plot title. With several panels on one figure it is
+#'   drawn above them; with several panels and `combined = FALSE` it is not
+#'   drawn. Default `NULL`.
+#' @param show_n Whether to add the number of sequences, `"(n = N)"`, to the
+#'   title of each panel. Default `TRUE`.
+#' @param time_label The x-axis label. Default `"Time"`; `NULL` or `""`
+#'   draws none.
+#' @param xlab Another name for `time_label`; when given, it wins.
+#' @param y_label The y-axis label. Default `NULL`: `"Proportion"` or
+#'   `"Count"`, following `scale`.
+#' @param ylab Another name for `y_label`; when given, it wins.
+#' @param tick Label every `tick`-th time point. Default `NULL`, which
+#'   thins the labels to at most about 15.
+#' @param ncol,nrow The panel grid. Default `NULL`: with neither given,
+#'   `ncol = ceiling(sqrt(G))` and `nrow = ceiling(G / ncol)` for `G`
+#'   panels; with one given, the other follows. With `combined = FALSE`
+#'   the grid does not affect the layout, but `ncol * nrow` must still be
+#'   at least the number of panels or an error is raised.
+#' @param cols For a wide data frame: the columns holding the time points.
+#'   Needed when they are not a numbered run (`T1`, `T2`, ...), when one of
+#'   them is called `action`, or when any other column sits beside them.
+#'   Given for any other input, it raises an error of class
+#'   `nestimate_bad_input`. Default `NULL`.
+#' @param combined Whether to draw all panels on one figure. `TRUE`
+#'   (default) arranges them with [graphics::layout()]; `FALSE` draws each
+#'   panel on its own page with its own legend, for knitr (`fig.show =
+#'   "asis"`) or for saving each panel to its own file. A single panel
+#'   ignores it.
+#' @param legend Where the legend goes: `"right"` (default), `"bottom"` or
+#'   `"none"`.
+#' @param legend_size The legend text size. Default `NULL`, which scales it
+#'   with the device width, between 0.65 and 1.2.
+#' @param legend_title A title for the legend. Default `NULL` (none).
+#' @param legend_ncol The number of legend columns. Default `NULL`: one
+#'   column on the right, one row at the bottom.
+#' @param legend_border The colour of the swatch borders. Default `NA`
+#'   (none).
+#' @param legend_bty The legend box: `"n"` (default) draws none, `"o"`
+#'   draws one.
 #'
 #' @return Invisibly, a list describing the drawn figure:
 #'   \describe{
-#'     \item{counts}{Named list, one entry per group, each a
-#'       (state x time point) numeric matrix of cell counts. Rows are named
-#'       by \code{levels}; columns are the retained time points.}
-#'     \item{proportions}{Same shape as \code{counts}, each column divided
-#'       by its total.}
-#'     \item{levels}{Character vector of state labels in plotting order,
-#'       with \code{"NA"} appended when \code{na = TRUE}.}
-#'     \item{palette}{Character vector of fill colours, parallel to
-#'       \code{levels}.}
-#'     \item{groups}{Character vector of group labels (\code{"all"} when
-#'       ungrouped), parallel to \code{counts} / \code{proportions}.}
+#'     \item{counts}{A named list, one entry per panel, each a state by time
+#'       point matrix of counts; rows are named by `levels`, columns are the
+#'       time points kept.}
+#'     \item{proportions}{The same matrices with each column divided by its
+#'       total (an empty time point stays 0).}
+#'     \item{levels}{The state labels in plotting order, with `"NA"`
+#'       appended when `na = TRUE`.}
+#'     \item{palette}{The fill colours, one per entry of `levels`.}
+#'     \item{groups}{The panel labels (`"all"` when ungrouped), in the order
+#'       of `counts` and `proportions`.}
 #'   }
 #' @seealso \code{\link{sequence_plot}}, \code{\link{build_clusters}}
 #' @examples
@@ -119,19 +155,42 @@ distribution_plot <- function(x,
                               legend_title   = NULL,
                               legend_ncol    = NULL,
                               legend_border  = NA,
-                              legend_bty     = "n") {
+                              legend_bty     = "n",
+                              cols           = NULL) {
 
   scale  <- match.arg(scale)
   geom   <- match.arg(geom)
   legend <- match.arg(legend)
   if (!is.null(xlab)) time_label <- xlab
   if (!is.null(ylab)) y_label    <- ylab
+  .refuse_onehot_network(x, "distribution_plot()")
+  .refuse_binary_matrix(x, "distribution_plot()", takes_cols = TRUE)
+  if (is.data.frame(x)) {
+    .check_declared_columns(x, "distribution_plot()", cols = cols)
+    if (is.null(cols)) {
+      .refuse_undeclared_roles(x, "distribution_plot()",
+                               wide = "`cols`", whole_frame = TRUE,
+                               takes_action = FALSE)
+    } else {
+      # as.data.frame() first: on a data.table, x[cols] is a join, not a
+      # column selection
+      x <- as.data.frame(x, stringsAsFactors = FALSE)[cols]
+    }
+  } else if (!is.null(cols)) {
+    stop(errorCondition("`cols` applies to a wide data frame.",
+                        class = "nestimate_bad_input", call = NULL))
+  }
 
-  stopifnot(
-    is.logical(na),       length(na)       == 1L,
-    is.logical(frame),    length(frame)    == 1L,
-    is.logical(combined), length(combined) == 1L,
-    is.logical(trim_clusterwise), length(trim_clusterwise) == 1L
+  .assert(
+    "`na` must be TRUE or FALSE" =
+      is.logical(na) && length(na) == 1L && !is.na(na),
+    "`frame` must be TRUE or FALSE" =
+      is.logical(frame) && length(frame) == 1L && !is.na(frame),
+    "`combined` must be TRUE or FALSE" =
+      is.logical(combined) && length(combined) == 1L && !is.na(combined),
+    "`trim_clusterwise` must be TRUE or FALSE" =
+      is.logical(trim_clusterwise) && length(trim_clusterwise) == 1L &&
+      !is.na(trim_clusterwise)
   )
 
   if (interactive() && (!is.null(width) || !is.null(height))) {
@@ -142,54 +201,60 @@ distribution_plot <- function(x,
 
   # After any dev.new(), pick the device-sized adaptive legend_size.
   legend_size <- .auto_legend_size(legend_size)
-  stopifnot(is.numeric(legend_size), length(legend_size) == 1L,
+  .assert("`legend_size` must be a single positive number" =
+            is.numeric(legend_size) && length(legend_size) == 1L &&
             legend_size > 0)
 
   # A palette attached with set_state_colors() is the object's own default;
   # an explicit `state_colors` still wins for this one figure.
-  state_colors <- state_colors %||% .stored_state_colors(x)
+  state_colors <- .with_override(x, state_colors)
 
-  # Extract data and group from various input types
+  # Extract data and group from various input types. Panels are "clusters"
+  # only when the grouping is the input's own clustering, not a `group` given.
+  group_given <- !is.null(group)
   extracted <- .extract_seqplot_input(x, group)
   x <- extracted$data
   group <- extracted$group
 
   if (!is.null(group)) {
-    stopifnot(length(group) == nrow(x))
+    .assert("`group` must have one value per sequence (row of `x`)" =
+              length(group) == nrow(x))
     group <- as.factor(group)
   }
 
   enc        <- .encode_states(x)
   full_codes <- enc$codes
   levels_all <- enc$levels
-  col_names  <- colnames(full_codes)
   K_core     <- length(levels_all)
   K          <- K_core + (if (na) 1L else 0L)
-  # One pooled cut keeps every panel the same width (aligned axes);
-  # trim_clusterwise crops each group to its own length quantile.
-  global_cut <- .trim_cut(full_codes, trim)
+  # One pooled set of columns keeps every panel the same width (aligned axes);
+  # trim_clusterwise judges the columns within each group. The row
+  # half of `trim` ends each sequence earlier, counted over the kept time
+  # points, before the proportions are taken.
+  tr         <- .trim_axes(trim)
+  global_keep <- .trim_keep(full_codes, tr$cols)
+  groups <- if (is.null(group)) factor(rep("all", nrow(full_codes))) else group
 
   .report_unused_colors(state_colors, levels_all)
   palette       <- .state_palette(state_colors, K_core, levels_all)
   full_palette  <- if (na) c(palette, na_color) else palette
   legend_labels <- if (na) c(levels_all, "NA") else levels_all
 
-  # Factor-rep so grouping dispatch works identically with or without group.
-  groups <- if (is.null(group)) factor(rep("all", nrow(full_codes))) else group
   group_levels <- levels(groups)
   G <- length(group_levels)
 
   count_list <- lapply(group_levels, function(g) {
     sub <- full_codes[groups == g, , drop = FALSE]
-    cut <- if (isTRUE(trim_clusterwise)) .trim_cut(sub, trim) else global_cut
-    sub <- sub[, seq_len(cut), drop = FALSE]
-    tab <- vapply(seq_len(cut), function(t) {
+    keep <- if (isTRUE(trim_clusterwise)) .trim_keep(sub, tr$cols) else
+      global_keep
+    sub <- .trim_rows_blank(.trim_columns(sub, keep), tr$rows)
+    tab <- vapply(seq_len(ncol(sub)), function(t) {
       col <- sub[, t]
       out <- tabulate(col, nbins = K_core)
       if (na) out <- c(out, sum(is.na(col)))
       out
     }, numeric(K))
-    rownames(tab) <- legend_labels
+    dimnames(tab) <- list(legend_labels, colnames(sub))
     tab
   })
   names(count_list) <- group_levels
@@ -202,7 +267,7 @@ distribution_plot <- function(x,
     sweep(m, 2, cs, "/")
   })
   plot_mats <- if (scale == "proportion") prop_list else count_list
-  y_max <- if (scale == "proportion") 1 else max(vapply(plot_mats, max, 0))
+  y_max <- .distribution_y_max(plot_mats, scale)
   if (is.null(y_label)) {
     y_label <- if (scale == "proportion") "Proportion" else "Count"
   }
@@ -215,7 +280,8 @@ distribution_plot <- function(x,
   } else if (is.null(nrow)) {
     nrow <- as.integer(ceiling(G / ncol))
   }
-  stopifnot(ncol * nrow >= G)
+  .assert("`ncol` * `nrow` must be at least the number of groups" =
+            ncol * nrow >= G)
 
   op <- graphics::par(no.readonly = TRUE)
   on.exit(graphics::par(op), add = TRUE)
@@ -240,7 +306,7 @@ distribution_plot <- function(x,
     g   <- group_levels[g_idx]
     mat <- plot_mats[[g_idx]]
     nc  <- ncol(mat)
-    ticks <- .tick_positions(nc, tick, col_names[seq_len(nc)])
+    ticks <- .tick_positions(nc, tick, colnames(mat))
     # When combined = FALSE, restore oma per page so each group's legend
     # has room (graphics::layout() preserves oma for the whole page; with
     # no layout, every plot.new() starts a fresh page that resets oma).
@@ -286,7 +352,7 @@ distribution_plot <- function(x,
     graphics::mtext(y_label, side = 2, line = 2.5)
 
     panel_title <- if (G > 1L) {
-      base <- sprintf("Cluster %s", g)
+      base <- .group_panel_label(g)
       if (isTRUE(show_n)) sprintf("%s  (n = %d)", base,
                                   group_sizes[g_idx]) else base
     } else if (!is.null(main)) {
@@ -319,4 +385,17 @@ distribution_plot <- function(x,
                  levels      = legend_labels,
                  palette     = full_palette,
                  groups      = group_levels))
+}
+
+#' Upper y limit of a distribution plot
+#'
+#' Areas and bars are stacked, so a count axis must reach the tallest stack,
+#' not the largest single cell.
+#' @param plot_mats List of state-by-position matrices.
+#' @param scale `"proportion"` or `"count"`.
+#' @return A single number.
+#' @noRd
+.distribution_y_max <- function(plot_mats, scale) {
+  if (scale == "proportion") return(1)
+  max(vapply(plot_mats, \(m) max(colSums(m)), numeric(1L)))
 }
